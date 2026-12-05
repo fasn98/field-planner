@@ -25,11 +25,17 @@ Estas regras são **inegociáveis** e fazem parte do design, não são opções:
    Campos extras de arquivos importados são descartados: só posição, nome, nível, chaves, observação e a
    **facção do portal** (só a cor: `neutro`/`verde`/`azul`/`machina`, desde a v1.13.0, ADR-0005) são
    guardados (`sanitizePortal` em `app.js`). Dono, agente e qualquer dado de jogador nunca entram.
+   Do **export do IITC** (v1.14.0, ADR-0006) só são lidos posição, nome do portal (rótulo do bookmark) e a
+   geometria das linhas; `guid`, cor, dono, agente, timestamps e qualquer outro campo são descartados na
+   própria leitura (`iitcimport.js`), antes de chegar ao `localStorage` ou ao export.
 5. **Os portais entram por ação manual do usuário**: digitados, link colado, ou arquivo JSON/texto que ele
    mesmo prepara e importa. Isso inclui coordenadas que ele estima a partir de prints de mapa. O app nunca
    captura tela, não lê nem baixa nada de serviços do jogo e não automatiza a coleta: só lê o arquivo que o
    usuário escolhe. Os dados ficam apenas no aparelho (`localStorage`) e nada é enviado a servidor algum,
-   salvo a exceção da regra 7.
+   salvo a exceção da regra 7. Isso vale para o **Importar do IITC** (v1.14.0, ADR-0006): o app só lê o
+   arquivo ou o texto colado que **você** exportou do IITC (Draw Tools ou Bookmarks). O IITC é uma ferramenta
+   de terceiros, tolerada mas **não autorizada oficialmente pela Niantic**; o Field Planner não acessa o IITC
+   nem nada da Niantic, não roda dentro dele e não faz requisição nenhuma: só lê o arquivo que você exportou.
 6. **O plano não substitui o jogo.** O app só planeja; toda ação acontece no jogo, a pé. Sem a chave do
    portal (obtida em campo), não há link; sem link, não há campo; sem campo, não há MU. Todo link do plano
    usa só chaves que o usuário informou ter (`optimizer.js:137`). Nenhuma forma automatizada de agir no
@@ -60,8 +66,9 @@ Estas regras são **inegociáveis** e fazem parte do design, não são opções:
 | Resposta da IA fora do formato (inclusive com campo de jogador) é recusada inteira | `validateReading` em `printread.js`; `tests/printread.test.js` |
 | A chave da API não entra no export nem em log | `exportPayload` em `plan.js` (lista fechada); `tests/printread.test.js` |
 | O service worker só intercepta a própria origem e os tiles do OSM | `sw.js` |
-| Import guarda só id, nome, posição, nível, chaves e observação; descarta qualquer outro campo (ex.: facção) | `sanitizePortal` em `app.js:64` |
+| Import guarda só id, nome, posição, nível, chaves, observação e facção (só a cor); descarta qualquer outro campo | `sanitizePortal` em `app.js:64` |
 | Print do Intel é lido só por canvas, sem `fetch`/`XMLHttpRequest` e sem domínio da Niantic | `intelprint.js` (funções puras sobre pixels); `tests/parse-and-compliance.test.js` varre o arquivo |
+| Import do IITC lê só texto/arquivo do usuário, sem `fetch`/`XMLHttpRequest`, sem URL e sem domínio da Niantic; guarda só posição, nome e linhas (nunca `guid`, cor, dono, agente, timestamps) | `parse`/`resolve` em `iitcimport.js`; `tests/parse-and-compliance.test.js` varre o arquivo; `tests/iitc-import.test.js` confere que o `guid` não chega ao resultado |
 | Colar link **não abre** a URL: só extrai `lat,lng` por regex local | `parseCoords` em `geo.js` |
 | Teste automatizado falha se qualquer arquivo de código citar domínio da Niantic | `tests/parse-and-compliance.test.js` |
 | Teste automatizado falha se a CSP liberar outro host além do OSM (imagens) e da API da Anthropic (conexão) | `tests/parse-and-compliance.test.js` |
@@ -270,6 +277,46 @@ jogo, com confirmação um a um. Fica em **Ajustes → Nomear por print** e vem 
    - **Apagar todos os dados** apaga também a chave da API, as preferências, as observações (com as posições
      de onde você tirou cada print) e o cache de compartilhados.
 
+### Importar do IITC
+
+Para quem planeja no IITC (IITC-CE no computador, IITC Prime no celular) com plugins como o Fan Fields 2, que
+desenham o plano como linhas no Draw Tools.
+
+1. No IITC: **Draw Tools → Copy Drawn Items** (ou exportar), ou **Bookmarks → exportar**. No celular, o IITC
+   Prime copia para a área de transferência.
+2. No Field Planner: **Ajustes → 📐 Importar do IITC**, cole o texto (ou **Escolher arquivo…**) e toque em
+   **Analisar**. JSON quebrado ou formato desconhecido mostra o erro e não grava nada.
+3. Formatos aceitos:
+   - **Draw Tools:** lista de itens `polyline` (cada trecho vira um link), `polygon` (cada lado vira um link;
+     com 3 vértices é também um campo) e `marker` (vira só um portal). `circle` e tipos desconhecidos são
+     ignorados e contados. Aceita a lista dentro de um objeto e `lat`/`lng` como texto.
+   - **Bookmarks:** `portals` com uma ou mais pastas; usa só o `label` (nome do portal) e o `latlng`.
+     `maps` e `guid` são ignorados.
+   - Limites: coordenadas válidas (±90/±180), até 2000 portais novos e 5000 links.
+4. Casamento: um vértice a menos de **15 m** de um portal cadastrado é esse portal; a menos de 15 m de um
+   bookmark importado junto recebe o nome do bookmark; senão vira **IITC NN** com a observação "importado do
+   IITC DD/MM HH:MM". Vértices a menos de 15 m entre si viram um portal só; links repetidos (A–B = B–A) contam
+   uma vez e link de um portal para ele mesmo é descartado.
+5. **Prévia** (nada gravado ainda): croqui com portais (laranja: já cadastrado; roxo: novo), links com seta
+   (de onde sai cada um) e campos; resumo com portais, links, campos e "maior demanda de chaves: X (portal Y)";
+   lista **🔑 Chaves a farmar** ordenada, com os links de saída de cada portal e selo vermelho acima de
+   **Máx. chaves por portal**; avisos de links do plano que se cruzam entre si ou com bloqueadores cadastrados.
+   - O IITC não guarda a direção dos links. O app **orienta cada link** para que a maior demanda de chaves num
+     portal seja a menor possível, com no máximo **Links de saída por portal** (aba Plano) saindo de cada um.
+     A orientação é exata (busca binária na demanda com teste de viabilidade por fluxo máximo). Se nenhuma
+     orientação respeita o limite de saída (ex.: muitos links entre poucos portais), a prévia avisa.
+6. Três formas de gravar, todas desfeitas por **↶ Desfazer** (e os portais novos também por **Desfazer última
+   importação**):
+   - **Gravar só os portais:** adiciona os portais novos (os já cadastrados não mudam) e o otimizador refaz o
+     plano com os seus limites.
+   - **Gravar como plano:** grava o plano importado, já orientado, como plano 📌 fixado de simulação: a lista de
+     farm diz as chaves a buscar e o **Modo em campo** usa o plano como qualquer outro. A ordem dos links é
+     montada pelo app (repete o jogo e evita deixar sob campo um portal que ainda tem links a fazer); link que
+     cruza outro ou bloqueador fica de fora e a prévia avisa. O número de campos pode ser menor que o de
+     triângulos do desenho: o jogo cria só o maior campo de cada lado de um link.
+   - **Gravar como bloqueadores:** cada linha vira bloqueador (inimigo ou aliado, à sua escolha) com fonte
+     "iitc" e data; entra em **Apagar bloqueios de print/IITC com mais de X dias**.
+
 ### Planejar e executar
 
 1. **Plano**: ajuste raio a pé (padrão 1500 m), links de saída por portal (padrão 8), máx. chaves por portal (padrão 8), objetivo e estratégia;
@@ -430,8 +477,8 @@ junto com quantos campos a mais isso renderia.
 `plan` é opcional: o resultado completo do otimizador (`result`) e as entradas do cálculo. `positions` são
 as posições dos portais do plano no momento do cálculo, usadas para avisar quando um portal foi movido.
 
-`faccao` (opcional): `neutro`, `verde`, `azul` ou `machina`. Bloqueador com `"fonte": "print"` guarda a data
-(`ts`) do print; `"tipo": "segmento"` não tem portal, só as duas pontas.
+`faccao` (opcional): `neutro`, `verde`, `azul` ou `machina`. Bloqueador com `"fonte": "print"` (ou `"iitc"`,
+v1.14.0) guarda a data (`ts`) do print ou da importação; `"tipo": "segmento"` não tem portal, só as duas pontas.
 
 `settings.maxKeys` (Máx. chaves por portal, 1–50) é opcional: arquivo sem ele importa como **8**.
 O registro do plano guarda o `maxKeys` usado no cálculo; `result.maxKeyDemand` traz a maior demanda de
@@ -467,6 +514,7 @@ npm test     # node --test, sem dependências
 | `tests/intel-real-25112026.test.js` | prints reais de 25/11 (zona sul): 75±3 neutros, resíduo ≤ 25 m e escala 2,19 ±3%, link verde do oeste até o AMRAP. Roda só com `tests/fixtures-local/intel-25112026/print-1138.png` (ou .jpg) e o Playwright; sem eles, é pulado | Para ver o que foi detectado: `node scripts/intel-debug.js <print> saida.png` |
 | `tests/real-zonasul-25112026.test.js` | caso real de 25/11: 23 portais da zona sul, MU, Simulação, maxKeys=8: farm ≤ 8 por portal e ≥ 12 campos. Roda só com `tests/fixtures-local/zona-sul-25112026.json`; sem ele, é pulado |
 | `tests/max-keys.test.js` | Máx. chaves por portal: leque de 30 portais com maxKeys=8, várias âncoras, maxKeys=50 igual à v1.11.0 (`tests/fixtures/optimizer-1.11.0.js`), import sem maxKeys → 8 |
+| `tests/iitc-import.test.js` | import do IITC: Draw Tools (polyline, polygon, marker, circle ignorado, lixo recusado), Bookmarks com várias pastas sem `guid` no resultado, casamento a 15 m e deduplicação, orientação ótima (fanfield, força bruta em grafos pequenos, K5 com 1 de saída inviável), campos, cruzamentos e plano aceito por `plan.js` |
 | `tests/printread.test.js` | leitura da IA: resposta válida, JSON inválido ou fora do formato recusado (inclusive campo de jogador), pedido com cabeçalho de navegador e json_schema, erros 401/429/5xx/rede, chave fora de mensagens, logs e export, recurso desligado por padrão |
 | `tests/review-fixes.test.js` | ids `__proto__`/`constructor`/`toString` em portais, bloqueadores, done e excluded; portais na mesma posição nunca linkados; portal visitado sem links vira destino do fan |
 
@@ -488,6 +536,7 @@ geo.js                geometria pura: haversine, interseção, ponto-no-triângu
 optimizer.js          otimizador puro (fanfield, triangulação, rota, chaves)
 plan.js               plano fixo: registro salvo, chaves ao vivo, validação contra os dados atuais; conteúdo do export
 matching.js           casamento de nomes lidos de prints com os portais (RANSAC, húngaro, anéis, trilateração), sem rede
+iitcimport.js         import do IITC (Draw Tools/Bookmarks): leitura, casamento, orientação por fluxo máximo, plano; sem rede
 printread.js          leitura de prints pela API da Anthropic: pedido, validação da resposta, erros, chave e preferências
 worker.js             Web Worker que roda o otimizador
 sw.js                 service worker offline-first
