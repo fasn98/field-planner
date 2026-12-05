@@ -2,6 +2,18 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.14.0] — 2026-12-05
+### Adicionado
+- **Ajustes → Importar do IITC** (ADR-0006): lê o export que o usuário fez no IITC (Draw Tools ou Bookmarks), colado ou como arquivo. Nenhuma requisição nova e a CSP não muda.
+  - Draw Tools: `polyline` (trechos viram links), `polygon` (lados viram links; 3 vértices = campo), `marker` (portal); `circle` e tipos desconhecidos ignorados e contados; lista dentro de objeto e lat/lng como texto aceitos. Bookmarks: várias pastas, só `label` e `latlng`.
+  - Guarda só posição, nome e geometria; `guid`, cor, dono, agente e timestamps são descartados na leitura. Limites: ±90/±180, 2000 portais, 5000 links; JSON quebrado mostra o erro sem travar.
+  - Casamento a 15 m com portais cadastrados e com bookmarks; portais novos "IITC NN" ("importado do IITC DD/MM HH:MM"); vértices a < 15 m juntados; links repetidos e de um portal para ele mesmo descartados.
+  - Prévia: croqui, campos (triângulos do grafo), chaves por portal com selo acima de Máx. chaves por portal, lista "chaves a farmar", "maior demanda de chaves", cruzamentos entre links do plano e com bloqueadores.
+  - **Orientação ótima dos links:** minimiza a maior demanda de chaves respeitando Links de saída por portal, por busca binária com fluxo máximo (exata); sem orientação viável, avisa.
+  - Gravar só os portais, gravar como plano (📌 fixado, simulação, aceito pela validação do plano) ou gravar como bloqueadores (fonte "iitc" com data). Tudo volta com ↶ Desfazer, inclusive o plano anterior.
+- **Apagar bloqueios de print/IITC com mais de X dias** passa a valer também para os bloqueadores do IITC.
+- `iitcimport.js` (funções puras) e 12 testes novos (`tests/iitc-import.test.js`); o teste de conformidade varre o novo módulo.
+
 ## [1.13.1] — 2026-11-25
 ### Corrigido
 - **Importar print do Intel**, conferido com o print real de 25/11: faltavam 12 neutros e 8 verdes.
