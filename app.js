@@ -8,7 +8,7 @@
   'use strict';
 
   var STORE = 'fieldplanner.v1';
-  var VERSION = '1.13.1';
+  var VERSION = '1.14.0';
   // nível padrão de portal novo ou importado sem nível: L1 só alcança 160 m e quase nunca fecha campo
   var DEFAULT_LEVEL = 5;
   // Qualquer string de 1–64 caracteres sem controle. A segurança contra "constructor"/"__proto__"
@@ -115,7 +115,7 @@
   function sanitizeBlocker(b, ids) {
     if (!b || typeof b !== 'object') return null;
     var base = { id: typeof b.id === 'string' && ID_RE.test(b.id) ? b.id : newId(), origem: b.origem === 'aliado' ? 'aliado' : 'inimigo' };
-    if (b.fonte === 'print') { base.fonte = 'print'; base.ts = Math.max(0, Math.min(Date.now(), Number(b.ts) || 0)); }
+    if (b.fonte === 'print' || b.fonte === 'iitc') { base.fonte = b.fonte; base.ts = Math.max(0, Math.min(Date.now(), Number(b.ts) || 0)); }
     if (b.tipo === 'segmento') {
       if (!llOk(b.a) || !llOk(b.b)) return null;
       return Object.assign(base, { tipo: 'segmento', a: { lat: +b.a.lat, lng: +b.a.lng }, b: { lat: +b.b.lat, lng: +b.b.lng },
@@ -125,10 +125,13 @@
     if (!ids[b.portalA] || !ids[b.portalB] || b.portalA === b.portalB) return null;
     return Object.assign(base, { portalA: b.portalA, portalB: b.portalB });
   }
+  /** Idade (dias) de um bloqueador vindo de print do Intel ou do IITC; null para os outros. */
+  function importAgeDays(b, now) { return b && (b.fonte === 'print' || b.fonte === 'iitc') && b.ts > 0 ? (now - b.ts) / 86400000 : null; }
   function blockerAge(b) {
-    var d = FPIntel.printAgeDays(b, Date.now());
+    var d = importAgeDays(b, Date.now());
     if (d == null) return '';
-    return d < 1 ? 'print de hoje' : 'print de ' + Math.floor(d) + ' dia' + (Math.floor(d) > 1 ? 's' : '');
+    var src = b.fonte === 'iitc' ? 'IITC' : 'print';
+    return d < 1 ? src + ' de hoje' : src + ' de ' + Math.floor(d) + ' dia' + (Math.floor(d) > 1 ? 's' : '');
   }
 
   var db = load();
@@ -1165,7 +1168,7 @@
         el('span', { class: 'chip ' + (b.origem === 'aliado' ? 'ok' : 'bad'), text: b.origem }),
         el('div', { class: 'grow name' }, [
           b.tipo === 'segmento' ? 'Segmento (' + b.nota + ')' : pname(b.portalA) + ' – ' + pname(b.portalB),
-          b.fonte === 'print' ? el('div', { class: 'muted small', text: blockerAge(b) + ' · ' + FPIntel.fmtStamp(b.ts) }) : null
+          b.fonte === 'print' || b.fonte === 'iitc' ? el('div', { class: 'muted small', text: blockerAge(b) + ' · ' + FPIntel.fmtStamp(b.ts) }) : null
         ]),
         el('button', { class: 'btn sm ghost', 'aria-label': 'Remover bloqueador', text: '✕', onclick: function () {
           db.blockers = db.blockers.filter(function (x) { return x !== b; });
@@ -1174,19 +1177,19 @@
       ]));
     });
     if (!db.blockers.length) ul.appendChild(el('li', { class: 'muted', text: 'Nenhum bloqueador.' }));
-    var nPrint = db.blockers.filter(function (b) { return b.fonte === 'print'; }).length;
+    var nPrint = db.blockers.filter(function (b) { return b.fonte === 'print' || b.fonte === 'iitc'; }).length;
     $('#oldPrintRow').hidden = !nPrint;
   }
   $('#oldPrintBtn').addEventListener('click', function () {
     var days = clampInt($('#oldPrintDays').value, 0, 365, 3), now = Date.now();
-    var old = db.blockers.filter(function (b) { var a = FPIntel.printAgeDays(b, now); return a != null && a > days; });
-    if (!old.length) { toast('Nenhum bloqueio de print com mais de ' + days + ' dia(s)'); return; }
-    confirmDialog('Apagar bloqueios antigos', 'Apagar ' + old.length + ' bloqueio(s) vindos de print com mais de ' + days + ' dia(s)? Links no terreno mudam; confira no Intel de novo.').then(function (ok) {
+    var old = db.blockers.filter(function (b) { var a = importAgeDays(b, now); return a != null && a > days; });
+    if (!old.length) { toast('Nenhum bloqueio de print/IITC com mais de ' + days + ' dia(s)'); return; }
+    confirmDialog('Apagar bloqueios antigos', 'Apagar ' + old.length + ' bloqueio(s) vindos de print/IITC com mais de ' + days + ' dia(s)? Links no terreno mudam; confira no Intel de novo.').then(function (ok) {
       if (!ok) return;
       pushUndo();
       db.blockers = db.blockers.filter(function (b) { return old.indexOf(b) < 0; });
       save(); invalidatePlan();
-      toast(old.length + ' bloqueio(s) de print apagado(s). ↶ Desfazer volta.');
+      toast(old.length + ' bloqueio(s) de print/IITC apagado(s). ↶ Desfazer volta.');
     });
   });
 
@@ -1706,8 +1709,8 @@
     if (bad.length) link.appendChild(el('div', { class: 'field-warn', text: '⚠ ' + bad.map(function (x) { return x.text; }).join('; ') }));
   }
 
-  function snapshot() {
-    return JSON.stringify({ done: db.done, excluded: db.excluded, blockers: db.blockers, coveredManual: db.coveredManual,
+  function snapshot(withPlan) {
+    return JSON.stringify({ rec: withPlan ? db.plan : undefined, hasRec: !!withPlan, done: db.done, excluded: db.excluded, blockers: db.blockers, coveredManual: db.coveredManual,
       // chaves, nome, nível e posição: o desfazer cobre também o "Nomear por print"
       portals: db.portals.map(function (p) { return [p.id, p.chaves, p.nome, p.nivel, p.lat, p.lng, p.observacao, p.faccao]; }),
       // plano fixado não é recalculado: o desfazer devolve também os passos que tinham saído dele,
@@ -1715,7 +1718,8 @@
       plan: plan ? { gen: planGen, steps: plan.steps, links: plan.links } : null });
   }
   var undoPushes = 0;
-  function pushUndo() { undoPushes++; undoStack.push(snapshot()); if (undoStack.length > 30) undoStack.shift(); }
+  /** withPlan: guarda também o registro do plano inteiro (para desfazer um plano gravado por importação). */
+  function pushUndo(withPlan) { undoPushes++; undoStack.push(snapshot(withPlan)); if (undoStack.length > 30) undoStack.shift(); }
 
   // Remove o link atual do plano local para a UI responder na hora; o recálculo substitui depois.
   function advanceLocal() {
@@ -1809,7 +1813,8 @@
       var p = portalById(v[0]);
       if (p) { p.chaves = v[1]; p.nome = v[2]; p.nivel = v[3]; p.lat = v[4]; p.lng = v[5]; p.observacao = v[6]; p.faccao = v[7] || undefined; }
     });
-    if (snap.plan && isPinned() && snap.plan.gen === planGen) { plan.steps = snap.plan.steps; plan.links = snap.plan.links; }
+    if (snap.hasRec) { cancelPending(); setPlanRecord(snap.rec ? FPPlan.sanitizeRecord(snap.rec) : null); }
+    else if (snap.plan && isPinned() && snap.plan.gen === planGen) { plan.steps = snap.plan.steps; plan.links = snap.plan.links; }
     else if (isPinned()) toast('Desfeito nos dados; o plano fixado é outro e não foi alterado', 4000);
     save();
     autoOptimize('desfeito');
@@ -2772,6 +2777,183 @@
     save(); invalidatePlan();
     toast('Print: ' + res.novos.length + ' portal(is) novo(s), ' + res.updates.length + ' facção(ões) atualizada(s), ' + nb + ' bloqueador(es), ' +
       res.covered.length + ' sob campo. ↶ Desfazer volta tudo.', 6000);
+  });
+
+  /* ------------------------------------------------------------ */
+  /* Importar do IITC (Ajustes). Só lê o texto/arquivo que o       */
+  /* usuário exportou; sem rede (ADR-0006). Prévia antes de gravar.*/
+  /* ------------------------------------------------------------ */
+  var iitc = null; // { an, now }
+  var iitcForm = $('#iitcDlg form').elements;
+  $('#iitcBtn').addEventListener('click', function () {
+    iitc = null;
+    iitcForm.text.value = '';
+    $('#iitcMsg').textContent = '';
+    $('#iitcPreview').hidden = true;
+    $('#iitcDlg').returnValue = '';
+    $('#iitcDlg').showModal();
+  });
+  $('#iitcFileBtn').addEventListener('click', function () { $('#iitcFile').value = ''; $('#iitcFile').click(); });
+  $('#iitcFile').addEventListener('change', function (e) {
+    var f = e.target.files && e.target.files[0];
+    if (!f) return;
+    if (f.size > FPIitc.LIMITS.textBytes) { iitcError('Arquivo grande demais (máx. 5 MB).'); return; }
+    f.text().then(function (t) { iitcForm.text.value = t; iitcAnalyze(); })
+      .catch(function (err) { iitcError('Não foi possível ler o arquivo: ' + err.message); });
+  });
+  $('#iitcParseBtn').addEventListener('click', iitcAnalyze);
+  function iitcError(msg) {
+    iitc = null;
+    $('#iitcPreview').hidden = true;
+    var m = $('#iitcMsg'); m.textContent = '⚠ ' + msg; m.className = 'small plan-warn';
+  }
+  function iitcNextNum() {
+    var nums = db.portals.map(function (p) { var m = /^IITC (\d+)$/.exec(p.nome); return m ? +m[1] : 0; });
+    return Math.max.apply(null, nums.concat([0])) + 1;
+  }
+  function iitcAnalyze() {
+    var now = Date.now(), an;
+    try {
+      var parsed = FPIitc.parse(iitcForm.text.value);
+      an = FPIitc.analyze(parsed, db.portals, db.blockers, { now: now, nextNum: iitcNextNum(), newId: newId, maxOut: db.settings.maxOut, maxKeys: db.settings.maxKeys });
+    } catch (err) {
+      iitcError(err && err.iitc ? err.message : 'Não consegui ler: ' + (err && err.message));
+      if (!(err && err.iitc)) console.error('[FP] IITC', err);
+      return;
+    }
+    iitc = { an: an, now: now, plan: null };
+    if (an.orientation.ok && an.edges.length) {
+      // prévia do "Gravar como plano": mesma montagem, com os portais novos só na memória
+      var tmp = db.portals.concat(an.nodes.filter(function (n) { return !n.existing; }).map(function (n) { return { id: n.id, nome: n.nome, lat: n.lat, lng: n.lng, nivel: DEFAULT_LEVEL, chaves: 0 }; }));
+      iitc.plan = FPIitc.buildPlan(an, { portals: tmp, blockers: db.blockers, done: db.done, excluded: db.excluded, coveredManual: db.coveredManual, maxOut: db.settings.maxOut, maxKeys: db.settings.maxKeys });
+    }
+    var m = $('#iitcMsg'), pc = an.parsed.counts;
+    m.className = 'small';
+    m.textContent = (an.parsed.format === 'bookmarks' ? 'Bookmarks: ' + pc.bookmarks + ' portal(is).' :
+      'Draw Tools: ' + pc.polylines + ' linha(s), ' + pc.polygons + ' polígono(s), ' + pc.markers + ' marcador(es).') +
+      (an.parsed.ignored ? ' Ignorados: ' + Object.keys(an.parsed.ignoredTypes).map(function (k) { return an.parsed.ignoredTypes[k] + ' ' + k; }).join(', ') + '.' : '') +
+      (an.dropped.dup ? ' ' + an.dropped.dup + ' link(s) repetido(s) contado(s) uma vez.' : '') +
+      (an.dropped.self ? ' ' + an.dropped.self + ' link(s) de um portal para ele mesmo descartado(s).' : '');
+    renderIitc();
+  }
+  function iitcSketch(an) {
+    var o = an.orientation, bad = Object.create(null);
+    an.crossings.internal.forEach(function (c) { bad[c[0]] = bad[c[1]] = true; });
+    an.crossings.blockers.forEach(function (c) { bad[c[0]] = true; });
+    var pts = an.nodes;
+    var pr = FPGeo.makeProjection(FPGeo.centroid(pts)), xy = pts.map(pr.toXY);
+    var minX = Math.min.apply(null, xy.map(function (q) { return q.x; })), maxX = Math.max.apply(null, xy.map(function (q) { return q.x; }));
+    var minY = Math.min.apply(null, xy.map(function (q) { return q.y; })), maxY = Math.max.apply(null, xy.map(function (q) { return q.y; }));
+    var W = 700, H = 460, pad = 34;
+    var k = Math.min((W - 2 * pad) / Math.max(maxX - minX, 1), (H - 2 * pad) / Math.max(maxY - minY, 1));
+    var ox = (W - (maxX - minX) * k) / 2, oy = (H - (maxY - minY) * k) / 2;
+    var P = function (i) { return { x: ox + (xy[i].x - minX) * k, y: H - (oy + (xy[i].y - minY) * k) }; };
+    var svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'sketch', role: 'img', 'aria-label': 'Prévia do plano do IITC', style: 'width:100%;height:auto;background:#fff;border-radius:10px' });
+    an.triangles.forEach(function (t) {
+      svg.appendChild(svgEl('polygon', { points: t.map(P).map(function (c) { return c.x.toFixed(1) + ',' + c.y.toFixed(1); }).join(' '),
+        fill: '#2dd4bf', 'fill-opacity': '0.15', stroke: 'none' }));
+    });
+    an.edges.forEach(function (e, i) {
+      var l = o.ok ? o.links[i] : { from: e[0], to: e[1] }, A = P(l.from), B = P(l.to);
+      svg.appendChild(svgEl('line', { x1: A.x, y1: A.y, x2: B.x, y2: B.y, stroke: bad[i] ? '#dc2626' : '#0f766e', 'stroke-width': bad[i] ? '2.4' : '1.6' }));
+      if (o.ok) { // seta no meio: de onde sai o link
+        var mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, ang = Math.atan2(B.y - A.y, B.x - A.x), s = 7;
+        svg.appendChild(svgEl('polygon', { points: [[mx + s * Math.cos(ang), my + s * Math.sin(ang)], [mx + s * Math.cos(ang + 2.5), my + s * Math.sin(ang + 2.5)],
+          [mx + s * Math.cos(ang - 2.5), my + s * Math.sin(ang - 2.5)]].map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' '), fill: bad[i] ? '#dc2626' : '#0f766e' }));
+      }
+    });
+    pts.forEach(function (n, i) {
+      var c = P(i), need = o.ok ? o.inDeg[i] : 0, over = need > an.maxKeys;
+      svg.appendChild(svgEl('circle', { cx: c.x, cy: c.y, r: 5, fill: n.existing ? '#f59e0b' : '#a855f7', stroke: over ? '#dc2626' : '#3b0764', 'stroke-width': over ? 3 : 1 }));
+      if (need) svg.appendChild(svgEl('text', { x: c.x + 7, y: c.y - 6, 'font-size': '12', 'font-weight': 'bold', fill: over ? '#dc2626' : '#b45309', stroke: '#fff', 'stroke-width': '3', 'paint-order': 'stroke' }, '🔑' + need));
+    });
+    svg.appendChild(svgEl('text', { x: W - 14, y: 20, 'font-size': '12', 'text-anchor': 'end', fill: '#111' }, 'N ↑'));
+    svg.appendChild(svgEl('text', { x: 14, y: H - 12, 'font-size': '11', fill: '#555' }, '● laranja: já cadastrado · ● roxo: novo · vermelho: cruza ou passa do limite de chaves'));
+    return svg;
+  }
+  function renderIitc() {
+    var an = iitc.an, o = an.orientation;
+    $('#iitcPreview').hidden = false;
+    var sk = $('#iitcSketch'); sk.textContent = '';
+    if (an.nodes.length) sk.appendChild(iitcSketch(an));
+    $('#iitcSummary').textContent = an.nodes.length + ' portais (' + an.matched + ' já cadastrados, ' + an.created + ' novos) · ' + an.edges.length + ' links · ' +
+      an.triangles.length + ' campos' + (an.demand ? ' · ' + demandTextFor(an.demand.need, an.demand.nome, an.maxKeys) : '');
+    var w = $('#iitcWarn'); w.textContent = '';
+    var warn = function (t) { w.appendChild(el('div', { class: 'plan-warn', text: '⚠ ' + t })); };
+    if (!o.ok) warn(o.reason + ' Aumente "Máx. links de saída" na aba Plano ou grave só os portais/bloqueadores.');
+    var over = an.keys.filter(function (x) { return x.over; });
+    if (over.length) warn(over.length + ' portal(is) precisam de mais de ' + an.maxKeys + ' chaves (Máx. chaves por portal), mesmo na melhor orientação: ' +
+      over.map(function (x) { return x.nome + ' (' + x.keys + ')'; }).join(', ') + '.');
+    var nm = function (i) { return an.nodes[an.edges[i][0]].nome + ' – ' + an.nodes[an.edges[i][1]].nome; };
+    if (an.crossings.internal.length) warn(an.crossings.internal.length + ' cruzamento(s) entre links do próprio plano: ' +
+      an.crossings.internal.slice(0, 5).map(function (c) { return nm(c[0]) + ' × ' + nm(c[1]); }).join('; ') + (an.crossings.internal.length > 5 ? '…' : '') + '.');
+    if (an.crossings.blockers.length) warn(an.crossings.blockers.length + ' link(s) do plano cruzam bloqueadores cadastrados: ' +
+      an.crossings.blockers.slice(0, 5).map(function (c) { return nm(c[0]) + ' × ' + an.blockerNames[c[1]]; }).join('; ') + (an.crossings.blockers.length > 5 ? '…' : '') + '.');
+    var bp = iitc.plan;
+    if (bp && bp.unplaced.length) warn('Como plano, ' + bp.unplaced.length + ' link(s) não entram (' +
+      bp.unplaced.slice(0, 3).map(function (u) { return u.why; }).join('; ') + '): o plano gravado fica com ' + bp.result.links.length + ' de ' + an.edges.length + '.');
+    if (bp && bp.result.fields.length !== an.triangles.length) warn('Na ordem montada pelo app o jogo fecha ' + bp.result.fields.length + ' campo(s), não ' + an.triangles.length +
+      ': nem todo triângulo do desenho vira campo (o jogo cria só o maior de cada lado de um link).');
+    var ul = $('#iitcKeys'); ul.textContent = '';
+    an.keys.forEach(function (x) {
+      ul.appendChild(el('li', { class: 'item' }, [el('div', { class: 'grow name', text: x.nome }),
+        el('span', { class: 'muted small', text: x.out + ' saída(s)' }),
+        el('span', { class: 'chip ' + (x.over ? 'bad' : ''), text: '🔑 ' + x.keys + (x.over ? ' > ' + an.maxKeys : '') })]));
+    });
+    if (!an.keys.length) ul.appendChild(el('li', { class: 'muted', text: o.ok ? 'Nenhum link: só portais.' : 'Sem orientação viável.' }));
+    $('#iitcSavePlan').disabled = !o.ok || !an.edges.length;
+    $('#iitcSaveBlockers').disabled = !an.edges.length;
+  }
+  function demandTextFor(need, nome, lim) { return 'maior demanda de chaves: ' + need + ' (' + nome + ') · limite ' + lim + ' por portal'; }
+
+  /** Grava os portais novos (os já cadastrados ficam como estão). Devolve quantos entraram. */
+  function iitcAddPortals(an) {
+    var added = [];
+    an.nodes.forEach(function (n) {
+      if (n.existing || portalById(n.id)) return;
+      var p = sanitizePortal({ nome: n.nome, lat: n.lat, lng: n.lng, observacao: n.observacao });
+      if (!p) return;
+      p.id = n.id;
+      db.portals.push(p);
+      added.push(p.id);
+    });
+    return added;
+  }
+  $('#iitcDlg').addEventListener('close', function () {
+    var act = $('#iitcDlg').returnValue, cur = iitc;
+    iitc = null;
+    if (!cur || ['portais', 'plano', 'bloqueadores'].indexOf(act) < 0) return;
+    var an = cur.an;
+    if (act === 'plano' && !an.orientation.ok) { toastError('Sem orientação viável: nada foi gravado'); return; }
+    pushUndo(act === 'plano'); // ↶ Desfazer remove os portais novos e devolve bloqueadores e o plano anterior
+    var added = iitcAddPortals(an);
+    recordImport(added, 'IITC');
+    if (act === 'portais') {
+      save(); renderAll();
+      toast('IITC: ' + added.length + ' portal(is) novo(s). Recalculando com os seus limites. ↶ Desfazer volta.', 5000);
+      manualOptimize('portais do IITC');
+      return;
+    }
+    if (act === 'bloqueadores') {
+      var have = {}; db.blockers.forEach(function (b) { have[blockerKey(b)] = true; });
+      var ids = idSet(db.portals), nb = 0, origem = iitcForm.origem.value === 'aliado' ? 'aliado' : 'inimigo';
+      an.edges.forEach(function (e) {
+        var b = sanitizeBlocker({ portalA: an.nodes[e[0]].id, portalB: an.nodes[e[1]].id, origem: origem, fonte: 'iitc', ts: cur.now }, ids);
+        if (b && !have[blockerKey(b)]) { have[blockerKey(b)] = true; db.blockers.push(b); nb++; }
+      });
+      save(); invalidatePlan();
+      toast('IITC: ' + nb + ' bloqueador(es) ' + origem + ', ' + added.length + ' portal(is) novo(s). ↶ Desfazer volta.', 5000);
+      return;
+    }
+    var bp = FPIitc.buildPlan(an, { portals: db.portals, blockers: db.blockers, done: db.done, excluded: db.excluded, coveredManual: db.coveredManual,
+      maxOut: db.settings.maxOut, maxKeys: db.settings.maxKeys });
+    cancelPending(); // um cálculo a caminho não pode substituir o plano importado
+    var settings = Object.assign({}, db.settings, { simulate: true });
+    setPlanRecord(FPPlan.makeRecord(bp.result, { origin: null, settings: settings, appVersion: VERSION, pinned: true, portals: db.portals, ts: Date.now() }));
+    renderAll();
+    toast('IITC: plano fixado com ' + bp.result.links.length + ' link(s) e ' + bp.result.fields.length + ' campo(s)' +
+      (bp.unplaced.length ? '; ' + bp.unplaced.length + ' link(s) ficaram de fora (cruzam ou sem ordem possível)' : '') +
+      (bp.alreadyDone ? '; ' + bp.alreadyDone + ' já feito(s)' : '') + '. ↶ Desfazer volta.', 7000);
   });
 
   refreshSuggestions();
