@@ -188,7 +188,12 @@
     var byId = Object.create(null);
     (data.portals || []).forEach(function (p) { byId[p.id] = p; });
     var name = function (id) { return byId[id] ? byId[id].nome : '(removido)'; };
-    var add = function (l, kind, text) { issues.push({ n: l ? l.n : null, step: l ? stepOf[l.n] || null : null, kind: kind, text: text }); };
+    // missing: falta de chave (farmável), diferente de passar do limite "Máx. chaves por portal"
+    var add = function (l, kind, text, missing) {
+      var x = { n: l ? l.n : null, step: l ? stepOf[l.n] || null : null, kind: kind, text: text };
+      if (missing) x.missing = true;
+      issues.push(x);
+    };
 
     // portais do plano excluídos ou movidos
     var gone = Object.create(null), moved = Object.create(null);
@@ -236,7 +241,7 @@
         }
         if (why === 'cruza segmento') { add(l, 'bloqueador', 'cruza um bloqueador de print (segmento com ponta fora do print)'); return; }
         if (why === 'limite de chaves por portal') { add(l, 'chave', name(l.to) + ' passaria de ' + world.maxKeys + ' chaves por portal (Máx. chaves por portal)'); return; }
-        if (why === 'sem chave do destino') { add(l, 'chave', 'sem chave de ' + name(l.to) + ' para este link'); return; }
+        if (why === 'sem chave do destino') { add(l, 'chave', 'sem chave de ' + name(l.to) + ' para este link', true); return; }
         if (why) { add(l, 'invalido', why); return; }
         var made = st.addLink(a, b).length;
         if (made < l.fields) add(l, 'campos', 'fecha ' + made + ' campo(s) em vez de ' + l.fields);
@@ -249,7 +254,7 @@
         s.links.forEach(function (l) {
           if (!(l.to in left)) return;
           if (left[l.to] > 0) left[l.to]--;
-          else add(l, 'chave', 'sem chave de ' + name(l.to) + ' para este link (farme na parada)');
+          else add(l, 'chave', 'sem chave de ' + name(l.to) + ' para este link (farme na parada)', true);
         });
       });
     }
@@ -268,7 +273,7 @@
     // portal movido sem quebrar nenhum link continua executável: o replay já usa as posições de agora
     // ordem do desenho: as chaves que faltam são farmadas nas paradas do próprio plano, não bloqueiam a saída
     // (o limite "Máx. chaves por portal" continua bloqueando: só a chave que falta é liberada)
-    var blocking = v.issues.filter(function (x) { return x.kind !== 'movido' && !(rec.result.manualOrder && x.kind === 'chave' && /^sem chave /.test(x.text)); });
+    var blocking = v.issues.filter(function (x) { return x.kind !== 'movido' && !(rec.result.manualOrder && x.missing); });
     if (blocking.length) return { ok: false, issues: blocking, steps: v.steps };
     var r = rec.result;
     r.simulation = false;

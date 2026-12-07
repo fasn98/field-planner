@@ -560,6 +560,7 @@
   window.addEventListener('storage', function (e) {
     if (e.key !== STORE || e.storageArea !== localStorage) return;
     cancelPending();
+    clearTimeout(settingsTimer); settingsTimer = null; // o ajuste que estava esperando a pausa daria lugar ao da outra aba
     reloadingFromOtherTab = true;
     try {
       if (fieldMode) setFieldMode(false);
