@@ -104,7 +104,10 @@
       position: input.position || null,
       maxOut: Math.max(1, Math.floor(Number(input.maxOut) || 8)),
       maxKeys: normMaxKeys(input.maxKeys),
-      ignoreKeys: !!input.ignoreKeys
+      ignoreKeys: !!input.ignoreKeys,
+      // plano montado à mão (ordem do desenho do IITC): o nível cadastrado não limita o alcance, porque o
+      // jogador vai capturar e subir o portal antes de linkar
+      ignoreRange: !!input.ignoreRange
     };
   }
 
@@ -167,7 +170,7 @@
     if (this.keysLeft[t] <= 0) return 'sem chave do destino';
     var d = G.haversine(P[s], P[t]); // distância real (a projeção estica longe do centro)
     if (d < 1) return 'portais na mesma posição';
-    if (d > G.linkRange(P[s].level)) return 'fora do alcance';
+    if (!w.ignoreRange && d > G.linkRange(P[s].level)) return 'fora do alcance';
     for (var i = 0; i < this.links.length; i++) {
       var l = this.links[i];
       if (G.segmentsCross(P[s], P[t], P[l.a], P[l.b])) return 'cruza link';

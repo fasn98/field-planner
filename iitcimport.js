@@ -1,5 +1,5 @@
 /*
- * Field Planner — importar do IITC (v1.14.0).
+ * Field Planner — importar do IITC (v1.14.0; ordem do desenho na v1.15.0).
  * Lê um export que o PRÓPRIO usuário fez no IITC (plugins Draw Tools e Bookmarks), colado ou escolhido como
  * arquivo. Funções puras, sem DOM e sem rede: nada é buscado, só o texto recebido é lido (ADR-0006).
  * Do arquivo ficam só posição, nome do portal (label do bookmark) e a geometria das linhas. guid, cor,
@@ -58,15 +58,17 @@
       try { data = JSON.parse(t); }
       catch (e) { fail('JSON inválido: ' + e.message + '. Copie de novo o export do IITC (Draw Tools ou Bookmarks).'); }
     }
-    var out = { format: null, points: [], edges: [], counts: { polylines: 0, polygons: 0, markers: 0, bookmarks: 0, triangles: 0 }, ignored: 0, ignoredTypes: {}, warnings: [] };
+    var out = { format: null, points: [], edges: [], edgeItem: [], counts: { polylines: 0, polylines2: 0, polygons: 0, markers: 0, bookmarks: 0, triangles: 0 }, ignored: 0, ignoredTypes: {}, warnings: [] };
     function addPoint(ll, label, src) {
       if (out.points.length >= LIMITS.rawPoints) fail('Pontos demais no arquivo (máx. ' + LIMITS.rawPoints + ').');
       out.points.push({ lat: ll.lat, lng: ll.lng, label: label || '', src: src });
       return out.points.length - 1;
     }
+    var item = -1; // posição do item no arquivo (1ª = 0), para citar a linha do desenho
     function addEdge(i, j) {
       if (out.edges.length >= LIMITS.links) fail('Links demais no arquivo (máx. ' + LIMITS.links + ').');
       out.edges.push([i, j]);
+      out.edgeItem.push(item);
     }
     function ignore(type) { out.ignored++; out.ignoredTypes[type] = (out.ignoredTypes[type] || 0) + 1; }
 
@@ -100,7 +102,8 @@
       fail('Formato não reconhecido. Esperado: export do Draw Tools (lista de itens polyline/polygon/marker) ou dos Bookmarks do IITC.');
     }
     out.format = 'drawtools';
-    items.forEach(function (it) {
+    items.forEach(function (it, ii) {
+      item = ii;
       if (!isDrawItem(it)) { ignore('item sem tipo'); return; }
       var type = it.type.toLowerCase();
       if (type === 'marker') {
@@ -124,7 +127,7 @@
       var idx = pts.map(function (p) { return addPoint(p, '', 'vertex'); });
       for (var i = 0; i + 1 < idx.length; i++) addEdge(idx[i], idx[i + 1]);
       if (type === 'polygon') { addEdge(idx[idx.length - 1], idx[0]); out.counts.polygons++; if (idx.length === 3) out.counts.triangles++; }
-      else out.counts.polylines++;
+      else { out.counts.polylines++; if (idx.length === 2) out.counts.polylines2++; }
     });
     if (!out.points.length) fail('Nada aproveitável: o export não tem linhas, polígonos nem marcadores.');
     return out;
@@ -195,16 +198,17 @@
       delete n.label;
     });
     if (nNew > LIMITS.portals) fail('Portais demais (máx. ' + LIMITS.portals + ').');
-    var seen = Object.create(null), edges = [], dropped = { self: 0, dup: 0 };
-    parsed.edges.forEach(function (e) {
+    var seen = Object.create(null), edges = [], edgeLine = [], dropped = { self: 0, dup: 0 };
+    parsed.edges.forEach(function (e, ei) {
       var a = map[e[0]], b = map[e[1]];
       if (a === b) { dropped.self++; return; }
       var k = Math.min(a, b) + ':' + Math.max(a, b);
       if (seen[k]) { dropped.dup++; return; }
       seen[k] = true;
       edges.push([a, b]);
+      edgeLine.push(parsed.edgeItem && parsed.edgeItem[ei] >= 0 ? parsed.edgeItem[ei] + 1 : edges.length);
     });
-    return { nodes: nodes, edges: edges, dropped: dropped, matched: matched, created: nNew };
+    return { nodes: nodes, edges: edges, edgeLine: edgeLine, dropped: dropped, matched: matched, created: nNew };
   }
 
   function fmtStamp(ts) {
@@ -385,7 +389,7 @@
     keys.sort(function (a, b) { return b.keys - a.keys || a.nome.localeCompare(b.nome); });
     return {
       parsed: { format: parsed.format, counts: parsed.counts, ignored: parsed.ignored, ignoredTypes: parsed.ignoredTypes },
-      nodes: r.nodes, edges: r.edges, dropped: r.dropped, matched: r.matched, created: r.created,
+      nodes: r.nodes, edges: r.edges, edgeLine: r.edgeLine, dropped: r.dropped, matched: r.matched, created: r.created,
       triangles: tri, orientation: o, crossings: cx, blockerNames: bl.map(function (b) { return b.nome; }),
       keys: keys, maxKeys: maxKeys,
       demand: o.ok && keys.length ? { node: keys[0].node, nome: keys[0].nome, need: keys[0].keys } : null
@@ -481,8 +485,119 @@
     };
   }
 
+  /**
+   * O desenho pode ser lido como uma sequência de links? Draw Tools só com linhas de 2 pontos (cada uma um link,
+   * origem = 1º ponto, na ordem do arquivo). É o padrão da opção "Manter a ordem do desenho".
+   */
+  function isSequence(parsed) {
+    var c = parsed && parsed.counts;
+    return !!(parsed && parsed.format === 'drawtools' && c && c.polylines > 0 && c.polylines === c.polylines2 && !c.polygons && !c.markers);
+  }
+
+  /**
+   * Plano na ORDEM DO DESENHO, sem reordenar e sem o filtro de raio/GPS nem o alcance pelo nível cadastrado
+   * (o plano foi feito à mão). Cada link do arquivo vira, na mesma ordem, um link do plano; a origem é o 1º ponto.
+   * Refaz o jogo link a link (State do otimizador): campos pela regra do jogo (o maior de cada lado), e cada link
+   * é conferido. Link inválido não entra no jogo simulado e volta em `invalid` com todos os motivos:
+   * cruza link anterior, cruza bloqueador, origem dentro de campo, mais de maxOut saídas, mais de maxKeys chaves.
+   * Paradas: links seguidos com a mesma origem ficam na mesma parada. Um portal usado como destino antes de ter
+   * parada vira uma parada "capturar + farmar" (sem links) logo antes da parada que o usa pela primeira vez.
+   * data: { portals (todos, já com os novos), blockers, done, excluded, coveredManual, maxOut, maxKeys }
+   * Devolve { result, invalid: [{ order (linha do arquivo, 1ª = 1), from, to, fromName, toName, errors: [{kind, text}] }], alreadyDone, unplaced: [] }.
+   */
+  function buildOrderedPlan(an, data) {
+    var maxOut = Math.max(1, Math.floor(Number(data.maxOut) || 8)), maxKeys = O.normMaxKeys(data.maxKeys);
+    var world = O._internal.buildWorld({
+      portals: data.portals, blockers: data.blockers, done: data.done, excluded: data.excluded, coveredManual: data.coveredManual,
+      position: null, radius: 1e9, maxOut: 1e9, maxKeys: 1e9, ignoreKeys: true, ignoreRange: true, maxCandidates: 3
+    });
+    var st = new O._internal.State(world), P = world.pts;
+    var name = function (i) { return P[i].nome; };
+    var seq = [], invalid = [], already = 0, planNo = Object.create(null); // índice do link no state → nº do plano
+    an.edges.forEach(function (e, k) {
+      var s = world.idx[an.nodes[e[0]].id], t = world.idx[an.nodes[e[1]].id];
+      if (s === undefined || t === undefined) return;
+      var errs = [], key = s < t ? s + '|' + t : t + '|' + s;
+      if (st.pairs[key]) {
+        var own = st.links.some(function (l) { return l.kind === 'own' && ((l.a === s && l.b === t) || (l.a === t && l.b === s)); });
+        if (own) { already++; return; } // já feito em campo
+        errs.push({ kind: 'existe', text: 'link já existe (bloqueador cadastrado entre os mesmos portais)' });
+      }
+      if (st.covered[s]) errs.push({ kind: 'campo', text: 'origem dentro de campo' });
+      if (st.out[s] >= maxOut) errs.push({ kind: 'saidas', text: 'mais de ' + maxOut + ' saídas de ' + name(s) });
+      if (st.keysUsed[t] >= maxKeys) errs.push({ kind: 'chaves', text: 'mais de ' + maxKeys + ' chaves de ' + name(t) + ' (Máx. chaves por portal)' });
+      if (world.excluded[key]) errs.push({ kind: 'falho', text: 'par marcado como falho' });
+      if (G.haversine(P[s], P[t]) < 1) errs.push({ kind: 'mesmo', text: 'portais na mesma posição' });
+      for (var i = 0; i < st.links.length; i++) {
+        var l = st.links[i];
+        if (!G.segmentsCross(P[s], P[t], P[l.a], P[l.b])) continue;
+        if (l.kind === 'plan') errs.push({ kind: 'cruza', text: 'cruza o link #' + planNo[i] + ' (' + name(l.a) + ' – ' + name(l.b) + ')' });
+        else if (l.kind === 'own') errs.push({ kind: 'cruza', text: 'cruza o link feito ' + name(l.a) + ' – ' + name(l.b) });
+        else errs.push({ kind: 'bloqueador', text: 'cruza o bloqueador ' + (l.kind === 'ally' ? 'aliado ' : 'inimigo ') + name(l.a) + ' – ' + name(l.b) });
+      }
+      world.segs.forEach(function (g) {
+        if (G.segmentsCross(P[s], P[t], g.a, g.b)) errs.push({ kind: 'bloqueador', text: 'cruza o bloqueador ' + (g.kind === 'ally' ? 'aliado' : 'inimigo') + ' (segmento: ' + g.nome + ')' });
+      });
+      if (errs.length) { invalid.push({ order: an.edgeLine ? an.edgeLine[k] : k + 1, from: P[s].id, to: P[t].id, fromName: name(s), toName: name(t), errors: errs }); return; }
+      var fields = st.addLink(s, t);
+      planNo[st.links.length - 1] = seq.length + 1;
+      seq.push({ s: s, t: t, fields: fields, order: an.edgeLine ? an.edgeLine[k] : k + 1 });
+    });
+    // paradas na ordem do desenho
+    var steps = [], links = [], fields = [], area = 0, dist = 0, stopOf = Object.create(null), last = null;
+    function addStop(i, capture) {
+      var walk = last ? G.haversine(last, P[i]) : 0;
+      dist += walk;
+      var step = { portal: P[i].id, walk: Math.round(walk), links: [] };
+      if (capture) step.capture = true;
+      steps.push(step); stopOf[i] = true; last = P[i];
+      return step;
+    }
+    seq.forEach(function (x, j) {
+      var cur = steps.length ? steps[steps.length - 1] : null;
+      if (!cur || cur.portal !== P[x.s].id || cur.capture) {
+        if (!stopOf[x.t]) addStop(x.t, true); // destino ainda sem parada: capturar + farmar antes
+        cur = addStop(x.s, false);
+      } else if (!stopOf[x.t]) {
+        // destino novo no meio de uma parada: a parada de captura entra antes desta (a ordem dos links não muda)
+        var cap = { portal: P[x.t].id, walk: 0, links: [], capture: true };
+        steps.splice(steps.length - 1, 0, cap); stopOf[x.t] = true;
+      }
+      var la = x.fields.reduce(function (a, f) { return a + G.triangleArea(P[f[0]], P[f[1]], P[f[2]]); }, 0);
+      area += la;
+      var link = { n: j + 1, from: P[x.s].id, to: P[x.t].id, fields: x.fields.length, area: Math.round(la) };
+      cur.links.push(link); links.push(link);
+      x.fields.forEach(function (f) { fields.push({ link: j + 1, portals: f.map(function (i) { return P[i].id; }), area: Math.round(G.triangleArea(P[f[0]], P[f[1]], P[f[2]])) }); });
+    });
+    // distâncias refeitas (a parada de captura pode ter entrado no meio)
+    dist = 0;
+    steps.forEach(function (s, i) {
+      var w = i ? G.haversine(P[world.idx[steps[i - 1].portal]], P[world.idx[s.portal]]) : 0;
+      s.walk = Math.round(w); dist += w;
+    });
+    var used = Object.create(null), order = [];
+    links.forEach(function (l) { if (!(l.to in used)) { used[l.to] = 0; order.push(l.to); } used[l.to]++; });
+    var keysUsed = order.map(function (id) { return { portal: id, used: used[id], have: P[world.idx[id]].keys }; });
+    var keysMissing = keysUsed.filter(function (k) { return k.used > k.have; }).map(function (k) { return { portal: k.portal, need: k.used, have: k.have, missing: k.used - k.have }; });
+    var dem = null;
+    keysUsed.forEach(function (k) { if (!dem || k.used > dem.need) dem = { portal: k.portal, need: k.used }; });
+    var ids = Object.create(null);
+    steps.forEach(function (s) { ids[s.portal] = true; });
+    return {
+      result: {
+        ok: true, strategy: null, anchor: null, anchors: null, maxKeys: maxKeys, base: null, layers: 0, manualOrder: true,
+        candidates: Object.keys(ids).length, inRadius: Object.keys(ids).length, candidateIds: Object.keys(ids),
+        steps: steps, links: links, fields: fields, distance: Math.round(dist),
+        ap: links.length * O.AP_LINK + fields.length * O.AP_FIELD, area: Math.round(area), simulation: true,
+        keysUsed: keysUsed, keysMissing: keysMissing, potentialFields: fields.length, maxKeyDemand: dem,
+        elapsedMs: 0, reason: 'ordem do desenho (IITC)', origin: null
+      },
+      invalid: invalid, unplaced: [], alreadyDone: already
+    };
+  }
+
   return {
-    LIMITS: LIMITS, DUP_M: DUP_M,
+    LIMITS: LIMITS, DUP_M: DUP_M, isSequence: isSequence, buildOrderedPlan: buildOrderedPlan,
     parse: parse, resolve: resolve, triangles: triangles, feasible: feasible, orient: orient,
     crossings: crossings, analyze: analyze, buildPlan: buildPlan, fmtStamp: fmtStamp
   };

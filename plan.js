@@ -75,8 +75,10 @@
         seen[l.n] = true;
         links.push(Object.assign({}, l));
       }
-      return { portal: s.portal, walk: Math.max(0, Math.round(num(s.walk, 0))), links: sl };
-    }).filter(function (s) { return s && s.links.length; });
+      var o = { portal: s.portal, walk: Math.max(0, Math.round(num(s.walk, 0))), links: sl };
+      if (s.capture === true && !sl.length) o.capture = true; // parada "capturar + farmar" (plano na ordem do desenho)
+      return o;
+    }).filter(function (s) { return s && (s.links.length || s.capture); });
     if (bad || links.length > MAX_LINKS) return null;
     var fields = (Array.isArray(r.fields) ? r.fields : []).filter(function (f) {
       return f && Array.isArray(f.portals) && f.portals.length === 3 && f.portals.every(isId);
@@ -105,6 +107,7 @@
       ap: Math.max(0, Math.round(num(r.ap, 0))),
       area: Math.max(0, Math.round(num(r.area, 0))),
       simulation: !!r.simulation,
+      manualOrder: r.manualOrder === true,
       keysUsed: keyRows(r.keysUsed, false),
       keysMissing: keyRows(r.keysMissing, true),
       potentialFields: Math.max(0, Math.round(num(r.potentialFields, 0))),
@@ -185,7 +188,12 @@
     var byId = Object.create(null);
     (data.portals || []).forEach(function (p) { byId[p.id] = p; });
     var name = function (id) { return byId[id] ? byId[id].nome : '(removido)'; };
-    var add = function (l, kind, text) { issues.push({ n: l ? l.n : null, step: l ? stepOf[l.n] || null : null, kind: kind, text: text }); };
+    // missing: falta de chave (farmável), diferente de passar do limite "Máx. chaves por portal"
+    var add = function (l, kind, text, missing) {
+      var x = { n: l ? l.n : null, step: l ? stepOf[l.n] || null : null, kind: kind, text: text };
+      if (missing) x.missing = true;
+      issues.push(x);
+    };
 
     // portais do plano excluídos ou movidos
     var gone = Object.create(null), moved = Object.create(null);
@@ -202,7 +210,11 @@
     var world = O._internal.buildWorld({
       portals: data.portals || [], blockers: data.blockers, done: data.done, excluded: data.excluded,
       coveredManual: data.coveredManual, position: rec.origin || result.origin || null,
-      radius: 1e9, maxOut: data.maxOut, maxKeys: data.maxKeys, ignoreKeys: !useKeys, maxCandidates: 3
+      radius: 1e9, maxOut: data.maxOut, maxKeys: data.maxKeys, maxCandidates: 3,
+      // ordem do desenho: a geometria é conferida sem chaves (link sem chave não pode sumir do jogo refeito, senão
+      // os campos seguintes mudam); as chaves vêm depois, como aviso
+      ignoreKeys: !useKeys || !!result.manualOrder,
+      ignoreRange: !!result.manualOrder // ordem do desenho: o jogador sobe o portal antes; o nível cadastrado não limita
     });
     var st = new O._internal.State(world), P = world.pts;
 
@@ -229,12 +241,23 @@
         }
         if (why === 'cruza segmento') { add(l, 'bloqueador', 'cruza um bloqueador de print (segmento com ponta fora do print)'); return; }
         if (why === 'limite de chaves por portal') { add(l, 'chave', name(l.to) + ' passaria de ' + world.maxKeys + ' chaves por portal (Máx. chaves por portal)'); return; }
-        if (why === 'sem chave do destino') { add(l, 'chave', 'sem chave de ' + name(l.to) + ' para este link'); return; }
+        if (why === 'sem chave do destino') { add(l, 'chave', 'sem chave de ' + name(l.to) + ' para este link', true); return; }
         if (why) { add(l, 'invalido', why); return; }
         var made = st.addLink(a, b).length;
         if (made < l.fields) add(l, 'campos', 'fecha ' + made + ' campo(s) em vez de ' + l.fields);
       });
     });
+    if (useKeys && result.manualOrder) {
+      var left = Object.create(null);
+      (data.portals || []).forEach(function (p) { left[p.id] = Math.max(0, Math.floor(Number(p.chaves) || 0)); });
+      (result.steps || []).forEach(function (s) {
+        s.links.forEach(function (l) {
+          if (!(l.to in left)) return;
+          if (left[l.to] > 0) left[l.to]--;
+          else add(l, 'chave', 'sem chave de ' + name(l.to) + ' para este link (farme na parada)', true);
+        });
+      });
+    }
     var steps = [];
     issues.forEach(function (x) { if (x.step && steps.indexOf(x.step) < 0) steps.push(x.step); });
     steps.sort(function (x, y) { return x - y; });
@@ -248,7 +271,9 @@
   function toFieldPlan(rec, data) {
     var v = validate(rec, data, { useKeys: true });
     // portal movido sem quebrar nenhum link continua executável: o replay já usa as posições de agora
-    var blocking = v.issues.filter(function (x) { return x.kind !== 'movido'; });
+    // ordem do desenho: as chaves que faltam são farmadas nas paradas do próprio plano, não bloqueiam a saída
+    // (o limite "Máx. chaves por portal" continua bloqueando: só a chave que falta é liberada)
+    var blocking = v.issues.filter(function (x) { return x.kind !== 'movido' && !(rec.result.manualOrder && x.missing); });
     if (blocking.length) return { ok: false, issues: blocking, steps: v.steps };
     var r = rec.result;
     r.simulation = false;

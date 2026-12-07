@@ -2,6 +2,23 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.15.0] — 2026-12-07
+### Adicionado
+- **Importar do IITC → "Manter a ordem do desenho"**: grava como plano fixado, sem reordenar, uma sequência de links montada fora do app. Ligada por padrão quando o Draw Tools só tem linhas de 2 pontos.
+  - Cada linha é um link, na ordem do arquivo, saindo do 1º ponto. Links seguidos com a mesma origem formam uma parada; um portal usado como destino antes de ter parada ganha uma parada "capturar + farmar" antes do primeiro uso.
+  - Campos pela regra do jogo (no máximo 1 de cada lado, o maior), seguindo a ordem. Sem filtro de raio/GPS e sem alcance pelo nível cadastrado.
+  - Validação por link, mostrada na prévia com o número da linha: cruza link anterior, cruza bloqueador, origem dentro de campo, mais saídas que o limite, mais chaves que o limite. Inválido fica em vermelho no croqui e fora do plano; gravar com inválido pede confirmação.
+  - Plano gravado com `FPPlan.makeRecord`, fixado, simulação conforme "Simular sem chaves", com chaves a farmar por portal (`keyNeeds`).
+  - **Modo em campo** segue as paradas na ordem gravada; a parada "capturar + farmar" avança com ✓ Concluído. Chave faltando nesse plano não impede de entrar no modo em campo.
+  - `iitcimport.js`: `isSequence`, `buildOrderedPlan`; `optimizer.js`: `ignoreRange` no mundo; `plan.js`: parada `capture` e `manualOrder` no registro, validação sem alcance e chaves como aviso nesse plano.
+  - Caso real (Campo Belo 3h30, 22 portais e 106 bloqueadores): 56 de 56 links, 42 campos, 22 paradas, nenhum erro; maior demanda de chaves 8 (Ciclista amarelo desenha e Bowie goes home). Sem a opção, continua 33 links e 15 campos.
+### Corrigido
+- **Ajustes que não eram gravados**: raio, links de saída e máx. chaves agora são gravados no evento `input` (antes só no `change`, que não dispara enquanto o campo tem foco) e lidos da tela no momento de calcular.
+- **Duas abas do app**: a aba que fica para trás recarrega os dados quando a outra grava (evento `storage`) e avisa, em vez de sobrescrever na próxima gravação (era assim que raio 100000 e "Simular sem chaves" voltavam para 1500 e desligado).
+### Testes
+- `tests/iitc-order.test.js` (10, 3 deles com a fixture local), `tests/iitc-order-edges.test.js` (16, bordas: repetidos, links feitos, pares falhos, bloqueador segmento, portal novo só como destino, origem em paradas não seguidas), `tests/browser-settings.test.js`, `tests/browser-iitc-order.test.js`, `tests/browser-iitc-order-undo.test.js` (↶ numa parada de captura) e `tests/browser-iitc-empty.test.js` (Chrome headless; pulam sem Chrome ou sem a fixture). `tests/browser.js`: servidor estático e CDP sem dependências.
+- Ressalvas da revisão: prévia na ordem do desenho sem nenhum link não quebra; o erro cita a linha do arquivo mesmo com linha repetida antes; gravação do ajuste digitado espera 400 ms parado (e grava ao sair da página), para a outra aba não recarregar a cada tecla; no plano da ordem do desenho, só a chave que falta deixa de bloquear o modo em campo (o limite Máx. chaves por portal continua valendo).
+
 ## [1.14.0] — 2026-12-05
 ### Adicionado
 - **Ajustes → Importar do IITC** (ADR-0006): lê o export que o usuário fez no IITC (Draw Tools ou Bookmarks), colado ou como arquivo. Nenhuma requisição nova e a CSP não muda.

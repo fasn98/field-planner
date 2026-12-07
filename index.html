@@ -469,6 +469,10 @@
     <input id="iitcFile" type="file" accept="application/json,.json,.txt,text/plain" hidden>
     <p class="small" id="iitcMsg" role="status"></p>
     <div id="iitcPreview" class="stack" hidden>
+      <label class="sim-toggle" id="iitcOrderBox">
+        <input name="ordem" id="iitcOrder" type="checkbox">
+        <span><b>Manter a ordem do desenho</b><br><span class="muted small">Cada linha é um link, na ordem do arquivo, saindo do 1º ponto. O app não reordena nem corta por raio ou alcance; só confere as regras do jogo.</span></span>
+      </label>
       <div id="iitcSketch"></div>
       <p class="small" id="iitcSummary"></p>
       <div id="iitcWarn" class="stack"></div>
