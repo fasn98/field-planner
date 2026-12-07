@@ -267,7 +267,8 @@
     var v = validate(rec, data, { useKeys: true });
     // portal movido sem quebrar nenhum link continua executável: o replay já usa as posições de agora
     // ordem do desenho: as chaves que faltam são farmadas nas paradas do próprio plano, não bloqueiam a saída
-    var blocking = v.issues.filter(function (x) { return x.kind !== 'movido' && !(rec.result.manualOrder && x.kind === 'chave'); });
+    // (o limite "Máx. chaves por portal" continua bloqueando: só a chave que falta é liberada)
+    var blocking = v.issues.filter(function (x) { return x.kind !== 'movido' && !(rec.result.manualOrder && x.kind === 'chave' && /^sem chave /.test(x.text)); });
     if (blocking.length) return { ok: false, issues: blocking, steps: v.steps };
     var r = rec.result;
     r.simulation = false;

@@ -14,6 +14,7 @@ test('ajustes: raio alterado só por "input" sobrevive ao recarregar; outra aba 
     await a.send('Page.reload'); await sleep(500); await a.ready();
     // só "input" (o campo continua com foco: nenhum "change")
     await a.ev("(() => { const r = document.querySelector('#cfgRadius'); r.focus(); r.value = '100000'; r.dispatchEvent(new Event('input', { bubbles: true })); })()");
+  await sleep(600); // a gravação do "input" espera 400 ms parado
     assert.equal((await settingsOf(a)).radius, 100000);
     await a.send('Page.reload'); await sleep(500); await a.ready();
     assert.equal(await a.ev("document.querySelector('#cfgRadius').value"), '100000');

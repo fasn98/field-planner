@@ -58,15 +58,17 @@
       try { data = JSON.parse(t); }
       catch (e) { fail('JSON inválido: ' + e.message + '. Copie de novo o export do IITC (Draw Tools ou Bookmarks).'); }
     }
-    var out = { format: null, points: [], edges: [], counts: { polylines: 0, polylines2: 0, polygons: 0, markers: 0, bookmarks: 0, triangles: 0 }, ignored: 0, ignoredTypes: {}, warnings: [] };
+    var out = { format: null, points: [], edges: [], edgeItem: [], counts: { polylines: 0, polylines2: 0, polygons: 0, markers: 0, bookmarks: 0, triangles: 0 }, ignored: 0, ignoredTypes: {}, warnings: [] };
     function addPoint(ll, label, src) {
       if (out.points.length >= LIMITS.rawPoints) fail('Pontos demais no arquivo (máx. ' + LIMITS.rawPoints + ').');
       out.points.push({ lat: ll.lat, lng: ll.lng, label: label || '', src: src });
       return out.points.length - 1;
     }
+    var item = -1; // posição do item no arquivo (1ª = 0), para citar a linha do desenho
     function addEdge(i, j) {
       if (out.edges.length >= LIMITS.links) fail('Links demais no arquivo (máx. ' + LIMITS.links + ').');
       out.edges.push([i, j]);
+      out.edgeItem.push(item);
     }
     function ignore(type) { out.ignored++; out.ignoredTypes[type] = (out.ignoredTypes[type] || 0) + 1; }
 
@@ -100,7 +102,8 @@
       fail('Formato não reconhecido. Esperado: export do Draw Tools (lista de itens polyline/polygon/marker) ou dos Bookmarks do IITC.');
     }
     out.format = 'drawtools';
-    items.forEach(function (it) {
+    items.forEach(function (it, ii) {
+      item = ii;
       if (!isDrawItem(it)) { ignore('item sem tipo'); return; }
       var type = it.type.toLowerCase();
       if (type === 'marker') {
@@ -195,16 +198,17 @@
       delete n.label;
     });
     if (nNew > LIMITS.portals) fail('Portais demais (máx. ' + LIMITS.portals + ').');
-    var seen = Object.create(null), edges = [], dropped = { self: 0, dup: 0 };
-    parsed.edges.forEach(function (e) {
+    var seen = Object.create(null), edges = [], edgeLine = [], dropped = { self: 0, dup: 0 };
+    parsed.edges.forEach(function (e, ei) {
       var a = map[e[0]], b = map[e[1]];
       if (a === b) { dropped.self++; return; }
       var k = Math.min(a, b) + ':' + Math.max(a, b);
       if (seen[k]) { dropped.dup++; return; }
       seen[k] = true;
       edges.push([a, b]);
+      edgeLine.push(parsed.edgeItem && parsed.edgeItem[ei] >= 0 ? parsed.edgeItem[ei] + 1 : edges.length);
     });
-    return { nodes: nodes, edges: edges, dropped: dropped, matched: matched, created: nNew };
+    return { nodes: nodes, edges: edges, edgeLine: edgeLine, dropped: dropped, matched: matched, created: nNew };
   }
 
   function fmtStamp(ts) {
@@ -385,7 +389,7 @@
     keys.sort(function (a, b) { return b.keys - a.keys || a.nome.localeCompare(b.nome); });
     return {
       parsed: { format: parsed.format, counts: parsed.counts, ignored: parsed.ignored, ignoredTypes: parsed.ignoredTypes },
-      nodes: r.nodes, edges: r.edges, dropped: r.dropped, matched: r.matched, created: r.created,
+      nodes: r.nodes, edges: r.edges, edgeLine: r.edgeLine, dropped: r.dropped, matched: r.matched, created: r.created,
       triangles: tri, orientation: o, crossings: cx, blockerNames: bl.map(function (b) { return b.nome; }),
       keys: keys, maxKeys: maxKeys,
       demand: o.ok && keys.length ? { node: keys[0].node, nome: keys[0].nome, need: keys[0].keys } : null
@@ -499,7 +503,7 @@
    * Paradas: links seguidos com a mesma origem ficam na mesma parada. Um portal usado como destino antes de ter
    * parada vira uma parada "capturar + farmar" (sem links) logo antes da parada que o usa pela primeira vez.
    * data: { portals (todos, já com os novos), blockers, done, excluded, coveredManual, maxOut, maxKeys }
-   * Devolve { result, invalid: [{ n, order, from, to, errors: [{kind, text}] }], alreadyDone, unplaced: [] }.
+   * Devolve { result, invalid: [{ order (linha do arquivo, 1ª = 1), from, to, fromName, toName, errors: [{kind, text}] }], alreadyDone, unplaced: [] }.
    */
   function buildOrderedPlan(an, data) {
     var maxOut = Math.max(1, Math.floor(Number(data.maxOut) || 8)), maxKeys = O.normMaxKeys(data.maxKeys);
@@ -534,10 +538,10 @@
       world.segs.forEach(function (g) {
         if (G.segmentsCross(P[s], P[t], g.a, g.b)) errs.push({ kind: 'bloqueador', text: 'cruza o bloqueador ' + (g.kind === 'ally' ? 'aliado' : 'inimigo') + ' (segmento: ' + g.nome + ')' });
       });
-      if (errs.length) { invalid.push({ order: k + 1, from: P[s].id, to: P[t].id, fromName: name(s), toName: name(t), errors: errs }); return; }
+      if (errs.length) { invalid.push({ order: an.edgeLine ? an.edgeLine[k] : k + 1, from: P[s].id, to: P[t].id, fromName: name(s), toName: name(t), errors: errs }); return; }
       var fields = st.addLink(s, t);
       planNo[st.links.length - 1] = seq.length + 1;
-      seq.push({ s: s, t: t, fields: fields, order: k + 1 });
+      seq.push({ s: s, t: t, fields: fields, order: an.edgeLine ? an.edgeLine[k] : k + 1 });
     });
     // paradas na ordem do desenho
     var steps = [], links = [], fields = [], area = 0, dist = 0, stopOf = Object.create(null), last = null;

@@ -16,7 +16,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - **Ajustes que não eram gravados**: raio, links de saída e máx. chaves agora são gravados no evento `input` (antes só no `change`, que não dispara enquanto o campo tem foco) e lidos da tela no momento de calcular.
 - **Duas abas do app**: a aba que fica para trás recarrega os dados quando a outra grava (evento `storage`) e avisa, em vez de sobrescrever na próxima gravação (era assim que raio 100000 e "Simular sem chaves" voltavam para 1500 e desligado).
 ### Testes
-- `tests/iitc-order.test.js` (8, 3 deles com a fixture local), `tests/browser-settings.test.js` e `tests/browser-iitc-order.test.js` (Chrome headless; pulam sem Chrome ou sem a fixture). `tests/browser.js`: servidor estático e CDP sem dependências.
+- `tests/iitc-order.test.js` (10, 3 deles com a fixture local), `tests/iitc-order-edges.test.js` (16, bordas: repetidos, links feitos, pares falhos, bloqueador segmento, portal novo só como destino, origem em paradas não seguidas), `tests/browser-settings.test.js`, `tests/browser-iitc-order.test.js`, `tests/browser-iitc-order-undo.test.js` (↶ numa parada de captura) e `tests/browser-iitc-empty.test.js` (Chrome headless; pulam sem Chrome ou sem a fixture). `tests/browser.js`: servidor estático e CDP sem dependências.
+- Ressalvas da revisão: prévia na ordem do desenho sem nenhum link não quebra; o erro cita a linha do arquivo mesmo com linha repetida antes; gravação do ajuste digitado espera 400 ms parado (e grava ao sair da página), para a outra aba não recarregar a cada tecla; no plano da ordem do desenho, só a chave que falta deixa de bloquear o modo em campo (o limite Máx. chaves por portal continua valendo).
 
 ## [1.14.0] — 2026-12-05
 ### Adicionado

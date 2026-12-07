@@ -453,7 +453,7 @@
   function optimize(reason, manual) {
     if (!worker) { toast('Seu navegador não suporta Web Workers'); return; }
     if (db.portals.length < 2) { if (busy) cancelPending(); toast('Cadastre pelo menos 2 portais'); return; } // resposta a caminho viria de dados apagados
-    if (cfg) { readSettingsForm(); save(); } // o que está na tela vale, mesmo sem "change" (campo ainda com foco)
+    if (cfg) { clearTimeout(settingsTimer); readSettingsForm(); save(); } // o que está na tela vale, mesmo sem "change" (campo ainda com foco)
     var s = db.settings;
     pendingPin = !!manual && isPinned();
     pendingManual = !!manual;
@@ -508,8 +508,9 @@
   cfg.objective.value = db.settings.objective;
   cfg.strategy.value = db.settings.strategy;
   /**
-   * Ajustes lidos do formulário para db.settings (o que está na tela vale). Campo numérico vazio ou no meio da
-   * digitação mantém o valor anterior. Devolve true se "Simular sem chaves" mudou.
+   * Ajustes lidos do formulário para db.settings (o que está na tela vale). Campo numérico vazio mantém o valor
+   * anterior; no meio da digitação vale o valor limitado (ex.: "2" no raio grava 100 até terminar de digitar).
+   * Devolve true se "Simular sem chaves" mudou.
    */
   function readSettingsForm() {
     var num = function (el, lo, hi, cur) { return String(el.value).trim() === '' ? cur : clampInt(el.value, lo, hi, cur); };
@@ -522,14 +523,21 @@
     db.settings.simulate = cfg.simulate.checked;
     return simChanged;
   }
+  var settingsTimer = null;
   function fillSettingsForm() {
     cfg.radius.value = db.settings.radius; cfg.maxOut.value = db.settings.maxOut; cfg.maxKeys.value = db.settings.maxKeys;
     cfg.objective.value = db.settings.objective; cfg.strategy.value = db.settings.strategy; cfg.simulate.checked = !!db.settings.simulate;
   }
   Object.keys(cfg).forEach(function (k) {
     // grava já na digitação: sair da página sem tirar o foco do campo não perde o valor
-    cfg[k].addEventListener('input', function () { if (k !== 'simulate') { readSettingsForm(); save(); } });
+    // (com uma pausa curta: cada tecla gravada faria a outra aba recarregar tudo)
+    cfg[k].addEventListener('input', function () {
+      if (k === 'simulate') return;
+      clearTimeout(settingsTimer);
+      settingsTimer = setTimeout(function () { readSettingsForm(); save(); }, 400);
+    });
     cfg[k].addEventListener('change', function () {
+      clearTimeout(settingsTimer);
       var simChanged = readSettingsForm();
       cfg.radius.value = db.settings.radius;
       cfg.maxOut.value = db.settings.maxOut;
@@ -543,6 +551,9 @@
       else renderPlanPanel();
     });
   });
+
+  // sair da página com a gravação do ajuste ainda na pausa não perde o valor
+  window.addEventListener('pagehide', function () { if (settingsTimer) { clearTimeout(settingsTimer); settingsTimer = null; readSettingsForm(); save(); } });
 
   // Outra aba do app gravou: recarrega o estado daqui, senão o próximo save() desta aba apagaria o que a outra gravou
   // (era assim que os ajustes "voltavam" para raio 1500 e simulação desligada).
@@ -2989,6 +3000,13 @@
   }
   /** Prévia na ordem do desenho: links, campos e paradas do plano como será gravado, e os erros por link. */
   function renderIitcOrdered(an, bp, warn) {
+    if (!bp) { // nenhum link no desenho (só marcadores, ou linhas de um portal para ele mesmo)
+      $('#iitcSummary').textContent = an.nodes.length + ' portais (' + an.matched + ' já cadastrados, ' + an.created + ' novos) · nenhum link para a ordem do desenho';
+      $('#iitcKeys').textContent = '';
+      $('#iitcSavePlan').disabled = true;
+      $('#iitcSaveBlockers').disabled = true;
+      return;
+    }
     var r = bp.result, tmpName = function (id) { var p = (iitc.tmpPortals || []).filter(function (x) { return x.id === id; })[0]; return p ? p.nome : pname(id); };
     var nCap = r.steps.filter(function (s) { return s.capture; }).length;
     var kn = FPPlan.keyNeeds(r, iitc.tmpPortals || db.portals), dem = kn.demand;

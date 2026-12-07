@@ -87,6 +87,23 @@ test('registro: parada de captura e ordem do desenho sobrevivem ao sanitizeRecor
   assert.equal(k.totalMissing, 6);
 });
 
+test('erro cita a linha do arquivo, mesmo com linha repetida antes', () => {
+  // linha 2 repete a 1 (fundida); a linha 5 é a que sai de dentro do campo
+  const { bp, an } = ordered(P4, [line(A, B), line(A, B), line(B, C), line(C, A), line(D, A)]);
+  assert.equal(an.dropped.dup, 1);
+  assert.equal(bp.invalid.length, 1);
+  assert.equal(bp.invalid[0].order, 5);
+});
+
+test('ordem do desenho: o limite "Máx. chaves por portal" continua bloqueando a saída da simulação', () => {
+  const { bp } = ordered(P4, [line(D, A), line(D, B), line(D, C), line(A, B), line(B, C), line(C, A)]);
+  const rec = FPPlan.sanitizeRecord(JSON.parse(JSON.stringify(FPPlan.makeRecord(bp.result, { settings: { simulate: true }, pinned: true, portals: P4 }))));
+  // A recebe 2 links (D→A e C→A): com limite 1, o 2º passa do limite e bloqueia; só a chave que falta é liberada
+  const f = FPPlan.toFieldPlan(rec, data(P4, { maxKeys: 1 }));
+  assert.equal(f.ok, false);
+  assert.ok(f.issues.some((x) => /passaria de 1 chaves/.test(x.text)), JSON.stringify(f.issues));
+});
+
 // Caso real (07/12/2026): fica só neste computador, com a posição dos portais do dono.
 const FIX = path.join(__dirname, 'fixtures-local');
 const HAS = fs.existsSync(path.join(FIX, 'campo-belo-3h30.json')) && fs.existsSync(path.join(FIX, 'campo-belo-3h30-sequencia-drawtools.json'));
