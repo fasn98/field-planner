@@ -8,7 +8,7 @@
   'use strict';
 
   var STORE = 'fieldplanner.v1';
-  var VERSION = '1.14.0';
+  var VERSION = '1.15.0';
   // nível padrão de portal novo ou importado sem nível: L1 só alcança 160 m e quase nunca fecha campo
   var DEFAULT_LEVEL = 5;
   // Qualquer string de 1–64 caracteres sem controle. A segurança contra "constructor"/"__proto__"
@@ -54,8 +54,10 @@
       return emptyDb();
     }
   }
+  var reloadingFromOtherTab = false;
   function save() {
     validationMemo = null;
+    if (reloadingFromOtherTab) return; // recarregando o que outra aba gravou: gravar de volta faria as abas se acordarem sem fim
     try { localStorage.setItem(STORE, JSON.stringify(db)); }
     catch (e) { toastError('Não foi possível salvar (armazenamento cheio?)'); }
   }
@@ -451,6 +453,7 @@
   function optimize(reason, manual) {
     if (!worker) { toast('Seu navegador não suporta Web Workers'); return; }
     if (db.portals.length < 2) { if (busy) cancelPending(); toast('Cadastre pelo menos 2 portais'); return; } // resposta a caminho viria de dados apagados
+    if (cfg) { readSettingsForm(); save(); } // o que está na tela vale, mesmo sem "change" (campo ainda com foco)
     var s = db.settings;
     pendingPin = !!manual && isPinned();
     pendingManual = !!manual;
@@ -504,15 +507,30 @@
   cfg.maxKeys.value = db.settings.maxKeys;
   cfg.objective.value = db.settings.objective;
   cfg.strategy.value = db.settings.strategy;
+  /**
+   * Ajustes lidos do formulário para db.settings (o que está na tela vale). Campo numérico vazio ou no meio da
+   * digitação mantém o valor anterior. Devolve true se "Simular sem chaves" mudou.
+   */
+  function readSettingsForm() {
+    var num = function (el, lo, hi, cur) { return String(el.value).trim() === '' ? cur : clampInt(el.value, lo, hi, cur); };
+    db.settings.radius = num(cfg.radius, 100, 100000, db.settings.radius);
+    db.settings.maxOut = num(cfg.maxOut, 1, 40, db.settings.maxOut);
+    db.settings.maxKeys = num(cfg.maxKeys, 1, 50, db.settings.maxKeys);
+    db.settings.objective = cfg.objective.value;
+    db.settings.strategy = cfg.strategy.value;
+    var simChanged = db.settings.simulate !== cfg.simulate.checked;
+    db.settings.simulate = cfg.simulate.checked;
+    return simChanged;
+  }
+  function fillSettingsForm() {
+    cfg.radius.value = db.settings.radius; cfg.maxOut.value = db.settings.maxOut; cfg.maxKeys.value = db.settings.maxKeys;
+    cfg.objective.value = db.settings.objective; cfg.strategy.value = db.settings.strategy; cfg.simulate.checked = !!db.settings.simulate;
+  }
   Object.keys(cfg).forEach(function (k) {
+    // grava já na digitação: sair da página sem tirar o foco do campo não perde o valor
+    cfg[k].addEventListener('input', function () { if (k !== 'simulate') { readSettingsForm(); save(); } });
     cfg[k].addEventListener('change', function () {
-      db.settings.radius = clampInt(cfg.radius.value, 100, 100000, 1500);
-      db.settings.maxOut = clampInt(cfg.maxOut.value, 1, 40, 8);
-      db.settings.maxKeys = clampInt(cfg.maxKeys.value, 1, 50, 8);
-      db.settings.objective = cfg.objective.value;
-      db.settings.strategy = cfg.strategy.value;
-      var simChanged = db.settings.simulate !== cfg.simulate.checked;
-      db.settings.simulate = cfg.simulate.checked;
+      var simChanged = readSettingsForm();
       cfg.radius.value = db.settings.radius;
       cfg.maxOut.value = db.settings.maxOut;
       cfg.maxKeys.value = db.settings.maxKeys;
@@ -524,6 +542,23 @@
       if (!db.settings.simulate && plan.simulation) leaveSimulation();
       else renderPlanPanel();
     });
+  });
+
+  // Outra aba do app gravou: recarrega o estado daqui, senão o próximo save() desta aba apagaria o que a outra gravou
+  // (era assim que os ajustes "voltavam" para raio 1500 e simulação desligada).
+  window.addEventListener('storage', function (e) {
+    if (e.key !== STORE || e.storageArea !== localStorage) return;
+    cancelPending();
+    reloadingFromOtherTab = true;
+    try {
+      if (fieldMode) setFieldMode(false);
+      db = load();
+      undoStack = []; // os passos guardados aqui são de um estado que não existe mais
+      setPlanRecord(db.plan);
+      fillSettingsForm();
+      renderAll();
+    } finally { reloadingFromOtherTab = false; }
+    toast('Dados atualizados por outra aba do app. Use uma aba só para não perder alterações.', 5000);
   });
 
   /** Simulação → campo sem recalcular: mesma ordem e mesmos links, conferidos com as chaves de agora. */
@@ -657,7 +692,7 @@
           el('span', { class: 'num', text: String(i + 1) }),
           el('b', { text: 'Vá até ' + pname(s.portal) }),
           el('span', { class: 'muted', text: ' · ' + fmtDist(s.walk) }),
-          el('div', { class: 'small', text: 'Faça link ' + links })
+          el('div', { class: 'small', text: s.capture ? captureText(s.portal) : 'Faça link ' + links })
         ]));
       });
       out.appendChild(ol);
@@ -863,7 +898,7 @@
         el('td', { class: 'n', text: String(i + 1) }),
         el('td', null, [el('b', { text: pname(s.portal) }), p ? el('div', { class: 'pr-ll', text: p.lat.toFixed(6) + ', ' + p.lng.toFixed(6) + ' · L' + p.nivel }) : null]),
         el('td', { class: 'n', text: fmtDist(s.walk) }),
-        el('td', { text: s.links.map(function (l) {
+        el('td', { text: s.capture ? captureText(s.portal) : s.links.map(function (l) {
           return '#' + l.n + ' → ' + pname(l.to) + (l.fields ? ' (+' + l.fields + ' campo' + (l.fields > 1 ? 's' : '') + ')' : '');
         }).join('; ') })
       ]));
@@ -1655,7 +1690,12 @@
   var undoStack = [];
 
   function currentStep() { return plan && plan.steps.length ? plan.steps[0] : null; }
-  function currentLink() { var s = currentStep(); return s ? s.links[0] : null; }
+  function currentLink() { var s = currentStep(); return s ? s.links[0] || null : null; }
+  /** Parada "capturar + farmar" (plano na ordem do desenho): quantas chaves o resto do plano usa deste portal. */
+  function captureText(id) {
+    var need = plan ? plan.links.filter(function (l) { return l.to === id; }).length : 0, p = portalById(id), have = p ? p.chaves : 0;
+    return 'Capture o portal e farme as chaves' + (need ? ': o plano usa ' + need + ', você tem ' + have : '');
+  }
 
   function setFieldMode(on) {
     fieldMode = on;
@@ -1673,11 +1713,34 @@
   }
   var wakeLock = null;
 
+  function fieldDistance(p) {
+    if (pos && p) {
+      var d = FPGeo.haversine(pos, p), br = FPGeo.bearing(pos, p);
+      var rel = typeof pos.heading === 'number' && isFinite(pos.heading) ? br - pos.heading : br;
+      $('#arrow').style.transform = 'rotate(' + rel + 'deg)';
+      $('#fDist').textContent = (d < 40 ? 'Você chegou · ' : '') + fmtDist(d) + ' · rumo ' + Math.round(br) + '° ' + compass(br) +
+        (typeof pos.heading === 'number' && isFinite(pos.heading) ? '' : ' (seta relativa ao norte)');
+    } else {
+      $('#fDist').textContent = 'Sem GPS';
+    }
+  }
+
   function renderField() {
     if (!fieldMode) return;
     var s = currentStep(), l = currentLink();
     var totalLinks = plan ? plan.links.length : 0;
     $('#fSummary').textContent = plan ? plan.fields.length + ' campos · ' + totalLinks + ' links restantes' : '';
+    if (s && s.capture) {
+      var cp = portalById(s.portal);
+      $('#fStep').textContent = 'Passo 1 de ' + plan.steps.length + ' · capturar + farmar';
+      $('#fTarget').textContent = 'Vá até ' + (cp ? cp.nome : '?');
+      fieldDistance(cp);
+      $('#fLink').textContent = '';
+      $('#fLink').appendChild(el('div', { text: captureText(s.portal) }));
+      $('#fLink').appendChild(el('small', { text: 'Toque em Feito ao terminar; o próximo passo é um link.' }));
+      $('#fDone').disabled = false; $('#fFail').disabled = true;
+      return;
+    }
     if (!s || !l) {
       $('#fStep').textContent = 'Plano concluído';
       $('#fTarget').textContent = 'Nada mais a fazer 🎉';
@@ -1690,15 +1753,7 @@
     var p = portalById(s.portal), q = portalById(l.to);
     $('#fStep').textContent = 'Passo 1 de ' + plan.steps.length + ' · link #' + l.n;
     $('#fTarget').textContent = 'Vá até ' + (p ? p.nome : '?');
-    if (pos && p) {
-      var d = FPGeo.haversine(pos, p), br = FPGeo.bearing(pos, p);
-      var rel = typeof pos.heading === 'number' && isFinite(pos.heading) ? br - pos.heading : br;
-      $('#arrow').style.transform = 'rotate(' + rel + 'deg)';
-      $('#fDist').textContent = (d < 40 ? 'Você chegou · ' : '') + fmtDist(d) + ' · rumo ' + Math.round(br) + '° ' + compass(br) +
-        (typeof pos.heading === 'number' && isFinite(pos.heading) ? '' : ' (seta relativa ao norte)');
-    } else {
-      $('#fDist').textContent = 'Sem GPS';
-    }
+    fieldDistance(p);
     var link = $('#fLink');
     link.textContent = '';
     link.appendChild(el('div', null, [el('span', { class: 'num', text: '#' + l.n }), document.createTextNode((p ? p.nome : '?') + ' → ' + (q ? q.nome : '?'))]));
@@ -1725,6 +1780,7 @@
   function advanceLocal() {
     var s = currentStep();
     if (!s) return;
+    if (s.capture) { plan.steps.shift(); save(); renderPlanOnMap(); renderField(); return; }
     var l = s.links.shift();
     plan.links = plan.links.filter(function (x) { return x.n !== l.n; });
     if (!s.links.length) plan.steps.shift();
@@ -1734,6 +1790,8 @@
   }
 
   $('#fDone').addEventListener('click', function () {
+    var cs = currentStep();
+    if (cs && cs.capture) { pushUndo(); advanceLocal(); renderPlanPanel(); return; } // capturou e farmou: segue a ordem
     var l = currentLink();
     if (!l) return;
     pushUndo();
@@ -2821,12 +2879,11 @@
       if (!(err && err.iitc)) console.error('[FP] IITC', err);
       return;
     }
-    iitc = { an: an, now: now, plan: null };
-    if (an.orientation.ok && an.edges.length) {
-      // prévia do "Gravar como plano": mesma montagem, com os portais novos só na memória
-      var tmp = db.portals.concat(an.nodes.filter(function (n) { return !n.existing; }).map(function (n) { return { id: n.id, nome: n.nome, lat: n.lat, lng: n.lng, nivel: DEFAULT_LEVEL, chaves: 0 }; }));
-      iitc.plan = FPIitc.buildPlan(an, { portals: tmp, blockers: db.blockers, done: db.done, excluded: db.excluded, coveredManual: db.coveredManual, maxOut: db.settings.maxOut, maxKeys: db.settings.maxKeys });
-    }
+    var seq = FPIitc.isSequence(parsed);
+    iitc = { an: an, now: now, plan: null, seq: seq };
+    $('#iitcOrderBox').hidden = an.parsed.format !== 'drawtools';
+    $('#iitcOrder').checked = seq; // padrão: ligado quando o Draw Tools só tem linhas de 2 pontos
+    iitcPreviewPlan();
     var m = $('#iitcMsg'), pc = an.parsed.counts;
     m.className = 'small';
     m.textContent = (an.parsed.format === 'bookmarks' ? 'Bookmarks: ' + pc.bookmarks + ' portal(is).' :
@@ -2836,10 +2893,35 @@
       (an.dropped.self ? ' ' + an.dropped.self + ' link(s) de um portal para ele mesmo descartado(s).' : '');
     renderIitc();
   }
-  function iitcSketch(an) {
-    var o = an.orientation, bad = Object.create(null);
-    an.crossings.internal.forEach(function (c) { bad[c[0]] = bad[c[1]] = true; });
-    an.crossings.blockers.forEach(function (c) { bad[c[0]] = true; });
+  function iitcOrdered() { return !!(iitc && iitc.an.parsed.format === 'drawtools' && $('#iitcOrder').checked); }
+  /** Dados do "Gravar como plano": portais do app mais os novos do arquivo (só na memória, na prévia). */
+  function iitcPlanData(portals) {
+    return { portals: portals, blockers: db.blockers, done: db.done, excluded: db.excluded, coveredManual: db.coveredManual, maxOut: db.settings.maxOut, maxKeys: db.settings.maxKeys };
+  }
+  function iitcBuild(an, portals, ordered) {
+    if (ordered) return FPIitc.buildOrderedPlan(an, iitcPlanData(portals));
+    return an.orientation.ok && an.edges.length ? FPIitc.buildPlan(an, iitcPlanData(portals)) : null;
+  }
+  /** Prévia do "Gravar como plano": mesma montagem, com os portais novos só na memória. */
+  function iitcPreviewPlan() {
+    var an = iitc.an;
+    var tmp = db.portals.concat(an.nodes.filter(function (n) { return !n.existing; }).map(function (n) { return { id: n.id, nome: n.nome, lat: n.lat, lng: n.lng, nivel: DEFAULT_LEVEL, chaves: 0 }; }));
+    iitc.plan = an.edges.length ? iitcBuild(an, tmp, iitcOrdered()) : null;
+    iitc.tmpPortals = tmp;
+  }
+  $('#iitcOrder').addEventListener('change', function () { if (!iitc) return; iitcPreviewPlan(); renderIitc(); });
+  function iitcSketch(an, ordered) {
+    var o = ordered ? { ok: true, links: an.edges.map(function (e) { return { from: e[0], to: e[1] }; }), inDeg: an.nodes.map(function (n, i) {
+      return an.edges.filter(function (e) { return e[1] === i; }).length; }) } : an.orientation;
+    var bad = Object.create(null);
+    if (ordered) {
+      var byPair = Object.create(null);
+      an.edges.forEach(function (e, i) { byPair[an.nodes[e[0]].id + '>' + an.nodes[e[1]].id] = i; });
+      (iitc.plan ? iitc.plan.invalid : []).forEach(function (x) { bad[byPair[x.from + '>' + x.to]] = true; });
+    } else {
+      an.crossings.internal.forEach(function (c) { bad[c[0]] = bad[c[1]] = true; });
+      an.crossings.blockers.forEach(function (c) { bad[c[0]] = true; });
+    }
     var pts = an.nodes;
     var pr = FPGeo.makeProjection(FPGeo.centroid(pts)), xy = pts.map(pr.toXY);
     var minX = Math.min.apply(null, xy.map(function (q) { return q.x; })), maxX = Math.max.apply(null, xy.map(function (q) { return q.x; }));
@@ -2875,11 +2957,13 @@
     var an = iitc.an, o = an.orientation;
     $('#iitcPreview').hidden = false;
     var sk = $('#iitcSketch'); sk.textContent = '';
-    if (an.nodes.length) sk.appendChild(iitcSketch(an));
-    $('#iitcSummary').textContent = an.nodes.length + ' portais (' + an.matched + ' já cadastrados, ' + an.created + ' novos) · ' + an.edges.length + ' links · ' +
-      an.triangles.length + ' campos' + (an.demand ? ' · ' + demandTextFor(an.demand.need, an.demand.nome, an.maxKeys) : '');
+    var ordered = iitcOrdered(), bp = iitc.plan;
+    if (an.nodes.length) sk.appendChild(iitcSketch(an, ordered));
     var w = $('#iitcWarn'); w.textContent = '';
     var warn = function (t) { w.appendChild(el('div', { class: 'plan-warn', text: '⚠ ' + t })); };
+    if (ordered) { renderIitcOrdered(an, bp, warn); return; }
+    $('#iitcSummary').textContent = an.nodes.length + ' portais (' + an.matched + ' já cadastrados, ' + an.created + ' novos) · ' + an.edges.length + ' links · ' +
+      an.triangles.length + ' campos' + (an.demand ? ' · ' + demandTextFor(an.demand.need, an.demand.nome, an.maxKeys) : '');
     if (!o.ok) warn(o.reason + ' Aumente "Máx. links de saída" na aba Plano ou grave só os portais/bloqueadores.');
     var over = an.keys.filter(function (x) { return x.over; });
     if (over.length) warn(over.length + ' portal(is) precisam de mais de ' + an.maxKeys + ' chaves (Máx. chaves por portal), mesmo na melhor orientação: ' +
@@ -2889,7 +2973,6 @@
       an.crossings.internal.slice(0, 5).map(function (c) { return nm(c[0]) + ' × ' + nm(c[1]); }).join('; ') + (an.crossings.internal.length > 5 ? '…' : '') + '.');
     if (an.crossings.blockers.length) warn(an.crossings.blockers.length + ' link(s) do plano cruzam bloqueadores cadastrados: ' +
       an.crossings.blockers.slice(0, 5).map(function (c) { return nm(c[0]) + ' × ' + an.blockerNames[c[1]]; }).join('; ') + (an.crossings.blockers.length > 5 ? '…' : '') + '.');
-    var bp = iitc.plan;
     if (bp && bp.unplaced.length) warn('Como plano, ' + bp.unplaced.length + ' link(s) não entram (' +
       bp.unplaced.slice(0, 3).map(function (u) { return u.why; }).join('; ') + '): o plano gravado fica com ' + bp.result.links.length + ' de ' + an.edges.length + '.');
     if (bp && bp.result.fields.length !== an.triangles.length) warn('Na ordem montada pelo app o jogo fecha ' + bp.result.fields.length + ' campo(s), não ' + an.triangles.length +
@@ -2902,6 +2985,32 @@
     });
     if (!an.keys.length) ul.appendChild(el('li', { class: 'muted', text: o.ok ? 'Nenhum link: só portais.' : 'Sem orientação viável.' }));
     $('#iitcSavePlan').disabled = !o.ok || !an.edges.length;
+    $('#iitcSaveBlockers').disabled = !an.edges.length;
+  }
+  /** Prévia na ordem do desenho: links, campos e paradas do plano como será gravado, e os erros por link. */
+  function renderIitcOrdered(an, bp, warn) {
+    var r = bp.result, tmpName = function (id) { var p = (iitc.tmpPortals || []).filter(function (x) { return x.id === id; })[0]; return p ? p.nome : pname(id); };
+    var nCap = r.steps.filter(function (s) { return s.capture; }).length;
+    var kn = FPPlan.keyNeeds(r, iitc.tmpPortals || db.portals), dem = kn.demand;
+    $('#iitcSummary').textContent = an.nodes.length + ' portais (' + an.matched + ' já cadastrados, ' + an.created + ' novos) · ordem do desenho: ' +
+      r.links.length + ' de ' + an.edges.length + ' links · ' + r.fields.length + ' campos · ' + r.steps.length + ' paradas' +
+      (nCap ? ' (' + nCap + ' só para capturar e farmar)' : '') + (dem ? ' · ' + demandTextFor(dem.need, tmpName(dem.portal), r.maxKeys) : '');
+    if (bp.invalid.length) {
+      warn(bp.invalid.length + ' link(s) inválido(s) na ordem do desenho (em vermelho no croqui). Ficam fora do plano se você gravar:');
+      bp.invalid.forEach(function (x) {
+        warn('Linha ' + x.order + ' (' + x.fromName + ' → ' + x.toName + '): ' + x.errors.map(function (e) { return e.text; }).join('; ') + '.');
+      });
+    }
+    if (bp.alreadyDone) warn(bp.alreadyDone + ' link(s) do desenho já estão feitos e ficam fora do plano.');
+    var ul = $('#iitcKeys'); ul.textContent = '';
+    kn.used.slice().sort(function (a, b) { return b.used - a.used; }).forEach(function (k) {
+      var miss = Math.max(0, k.used - k.have);
+      ul.appendChild(el('li', { class: 'item' }, [el('div', { class: 'grow name', text: tmpName(k.portal) }),
+        el('span', { class: 'muted small', text: 'tem ' + k.have }),
+        el('span', { class: 'chip ' + (miss ? 'bad' : ''), text: '🔑 ' + k.used + (miss ? ' · farmar ' + miss : '') })]));
+    });
+    if (!kn.used.length) ul.appendChild(el('li', { class: 'muted', text: 'Nenhum link válido.' }));
+    $('#iitcSavePlan').disabled = !r.links.length;
     $('#iitcSaveBlockers').disabled = !an.edges.length;
   }
   function demandTextFor(need, nome, lim) { return 'maior demanda de chaves: ' + need + ' (' + nome + ') · limite ' + lim + ' por portal'; }
@@ -2921,10 +3030,21 @@
   }
   $('#iitcDlg').addEventListener('close', function () {
     var act = $('#iitcDlg').returnValue, cur = iitc;
+    if (cur) cur.ordered = iitcOrdered();
     iitc = null;
     if (!cur || ['portais', 'plano', 'bloqueadores'].indexOf(act) < 0) return;
-    var an = cur.an;
-    if (act === 'plano' && !an.orientation.ok) { toastError('Sem orientação viável: nada foi gravado'); return; }
+    var an = cur.an, ordered = act === 'plano' && cur.ordered;
+    if (act === 'plano' && !ordered && !an.orientation.ok) { toastError('Sem orientação viável: nada foi gravado'); return; }
+    if (ordered && cur.plan && cur.plan.invalid.length) {
+      confirmDialog('Links inválidos', cur.plan.invalid.length + ' link(s) do desenho são inválidos e ficam fora do plano (linhas ' +
+        cur.plan.invalid.map(function (x) { return x.order; }).join(', ') + '). Os outros seguem na ordem do desenho. Gravar mesmo assim?').then(function (ok) {
+        if (ok) iitcSave(act, cur, an, true);
+      });
+      return;
+    }
+    iitcSave(act, cur, an, ordered);
+  });
+  function iitcSave(act, cur, an, ordered) {
     pushUndo(act === 'plano'); // ↶ Desfazer remove os portais novos e devolve bloqueadores e o plano anterior
     var added = iitcAddPortals(an);
     recordImport(added, 'IITC');
@@ -2945,8 +3065,8 @@
       toast('IITC: ' + nb + ' bloqueador(es) ' + origem + ', ' + added.length + ' portal(is) novo(s). ↶ Desfazer volta.', 5000);
       return;
     }
-    var bp = FPIitc.buildPlan(an, { portals: db.portals, blockers: db.blockers, done: db.done, excluded: db.excluded, coveredManual: db.coveredManual,
-      maxOut: db.settings.maxOut, maxKeys: db.settings.maxKeys });
+    if (ordered) { iitcSaveOrdered(an); return; }
+    var bp = FPIitc.buildPlan(an, iitcPlanData(db.portals));
     cancelPending(); // um cálculo a caminho não pode substituir o plano importado
     var settings = Object.assign({}, db.settings, { simulate: true });
     setPlanRecord(FPPlan.makeRecord(bp.result, { origin: null, settings: settings, appVersion: VERSION, pinned: true, portals: db.portals, ts: Date.now() }));
@@ -2954,7 +3074,24 @@
     toast('IITC: plano fixado com ' + bp.result.links.length + ' link(s) e ' + bp.result.fields.length + ' campo(s)' +
       (bp.unplaced.length ? '; ' + bp.unplaced.length + ' link(s) ficaram de fora (cruzam ou sem ordem possível)' : '') +
       (bp.alreadyDone ? '; ' + bp.alreadyDone + ' já feito(s)' : '') + '. ↶ Desfazer volta.', 7000);
-  });
+  }
+  /** Grava o plano na ordem do desenho: fixado, sem reordenar; simulação conforme "Simular sem chaves". */
+  function iitcSaveOrdered(an) {
+    readSettingsForm();
+    var bp = FPIitc.buildOrderedPlan(an, iitcPlanData(db.portals));
+    var sim = !!db.settings.simulate;
+    bp.result.simulation = sim;
+    if (!sim) bp.result.keysMissing = [];
+    cancelPending(); // um cálculo a caminho não pode substituir o plano importado
+    setPlanRecord(FPPlan.makeRecord(bp.result, { origin: null, settings: Object.assign({}, db.settings), appVersion: VERSION, pinned: true, portals: db.portals, ts: Date.now() }));
+    save();
+    renderAll();
+    var kn = FPPlan.keyNeeds(bp.result, db.portals);
+    toast('IITC, ordem do desenho: plano fixado com ' + bp.result.links.length + ' link(s), ' + bp.result.fields.length + ' campo(s) e ' + bp.result.steps.length + ' parada(s)' +
+      (kn.totalMissing ? '; farmar ' + kn.totalMissing + ' chave(s)' : '') +
+      (bp.invalid.length ? '; ' + bp.invalid.length + ' link(s) inválido(s) fora' : '') +
+      (bp.alreadyDone ? '; ' + bp.alreadyDone + ' já feito(s)' : '') + '. ↶ Desfazer volta.', 8000);
+  }
 
   refreshSuggestions();
   renderNameBox();

@@ -314,12 +314,33 @@ desenham o plano como linhas no Draw Tools.
      montada pelo app (repete o jogo e evita deixar sob campo um portal que ainda tem links a fazer); link que
      cruza outro ou bloqueador fica de fora e a prévia avisa. O número de campos pode ser menor que o de
      triângulos do desenho: o jogo cria só o maior campo de cada lado de um link.
+   - **Manter a ordem do desenho** (v1.15.0): para um plano cuja ordem de links já foi montada fora do app
+     (por exemplo, no IITC com Fan Fields 2). Aparece na prévia de todo Draw Tools e vem **ligada** quando o
+     arquivo só tem linhas de 2 pontos. Ligada, **Gravar como plano**:
+     - usa cada linha como um link, **na ordem do arquivo**, saindo do **1º ponto** da linha (não reorienta
+       nem reordena);
+     - agrupa links seguidos com a mesma origem numa parada; um portal usado como destino antes de ter parada
+       ganha uma parada **"capturar + farmar"** logo antes da parada que o usa pela primeira vez;
+     - calcula os campos pela regra do jogo (no máximo 1 de cada lado do link, o maior), seguindo a ordem;
+     - **não** aplica o raio a pé nem o alcance pelo nível cadastrado (o plano foi feito à mão; você sobe o
+       portal antes de linkar);
+     - confere cada link e mostra o erro na prévia, com o número da linha: cruza link anterior, cruza
+       bloqueador, origem dentro de campo, mais saídas que **Links de saída por portal**, mais chaves que
+       **Máx. chaves por portal**. Link inválido fica marcado em vermelho no croqui e fora do plano; gravar com
+       algum inválido pede confirmação;
+     - grava o plano 📌 fixado, simulação ou não conforme **Simular sem chaves**, com a lista de chaves a
+       farmar por portal. O **Modo em campo** segue as paradas na ordem gravada; na parada "capturar +
+       farmar", **✓ Concluído** passa para a próxima. Chave que falta não impede de entrar no modo em campo
+       (ela é farmada nas paradas); o link sem chave mostra o aviso.
+     Desligada, o comportamento é o de antes (orientação ótima e ordem montada pelo app).
    - **Gravar como bloqueadores:** cada linha vira bloqueador (inimigo ou aliado, à sua escolha) com fonte
      "iitc" e data; entra em **Apagar bloqueios de print/IITC com mais de X dias**.
 
 ### Planejar e executar
 
 1. **Plano**: ajuste raio a pé (padrão 1500 m), links de saída por portal (padrão 8), máx. chaves por portal (padrão 8), objetivo e estratégia;
+   os ajustes são gravados enquanto você digita e lidos da tela ao calcular. Use o app em **uma aba só**: se outra
+   aba gravar, esta recarrega os dados e avisa (antes, uma aba antiga podia desfazer os ajustes da outra);
    toque em **Calcular plano**. Saem: passos ordenados ("Vá até P, faça link P→Q, P→R"), campos, AP,
    distância total, chaves consumidas por portal e chaves faltantes.
    - **Ler o plano no mapa:** a linha amarela tracejada é a rota a pé, A → 1 → 2…, onde **A** é a posição
@@ -515,6 +536,8 @@ npm test     # node --test, sem dependências
 | `tests/real-zonasul-25112026.test.js` | caso real de 25/11: 23 portais da zona sul, MU, Simulação, maxKeys=8: farm ≤ 8 por portal e ≥ 12 campos. Roda só com `tests/fixtures-local/zona-sul-25112026.json`; sem ele, é pulado |
 | `tests/max-keys.test.js` | Máx. chaves por portal: leque de 30 portais com maxKeys=8, várias âncoras, maxKeys=50 igual à v1.11.0 (`tests/fixtures/optimizer-1.11.0.js`), import sem maxKeys → 8 |
 | `tests/iitc-import.test.js` | import do IITC: Draw Tools (polyline, polygon, marker, circle ignorado, lixo recusado), Bookmarks com várias pastas sem `guid` no resultado, casamento a 15 m e deduplicação, orientação ótima (fanfield, força bruta em grafos pequenos, K5 com 1 de saída inviável), campos, cruzamentos e plano aceito por `plan.js` |
+| `tests/iitc-order.test.js` | ordem do desenho: só linhas de 2 pontos liga a opção, links na ordem e direção do arquivo, paradas "capturar + farmar", erros por link (origem dentro de campo, cruza link anterior, cruza bloqueador, mais de 8 saídas, mais de 8 chaves), registro com parada sem link e sem conferir alcance; caso real local (56 links, 42 campos, 22 paradas) pulado sem a fixture |
+| `tests/browser-settings.test.js`, `tests/browser-iitc-order.test.js` | no app de verdade, em Chrome headless (pulam sem Chrome): ajuste gravado só pelo evento `input` sobrevive ao recarregar e outra aba não o sobrescreve; import da ordem do desenho até o modo em campo (caso real local) |
 | `tests/printread.test.js` | leitura da IA: resposta válida, JSON inválido ou fora do formato recusado (inclusive campo de jogador), pedido com cabeçalho de navegador e json_schema, erros 401/429/5xx/rede, chave fora de mensagens, logs e export, recurso desligado por padrão |
 | `tests/review-fixes.test.js` | ids `__proto__`/`constructor`/`toString` em portais, bloqueadores, done e excluded; portais na mesma posição nunca linkados; portal visitado sem links vira destino do fan |
 
